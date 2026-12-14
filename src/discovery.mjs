@@ -18,7 +18,7 @@ const CHECKLIST = `
 - hand-offs: what always goes to a person (safety, legal, disputes, VIP, repeat cases, fraud), and how to hand off
 - identity and missing information: what the app must verify, what to ask the customer, what to do meanwhile
 - replies: tone, length, sign-off, what each reply must name (e.g. the rule it rests on)
-- dates and time: which date counts (delivery, purchase, event), day 0 or day 1, time zone, business days or calendar days
+- dates and time: which date counts (delivery, purchase, event), day 0 or day 1, time zone, business days or calendar days; for any window, which END date counts: the day the customer writes (ticket date) or a later act (posting the item, paying), and what to do when the customer writes before acting
 - systems: which tools to use for what, error behaviour (5xx, timeouts, retries), idempotency keys, test mode
 - events: every delivery kind the app will receive (the contract's common kinds are ticket.created, approval.decided, schedule.<name>; ask who knows of others and their payloads) (customer messages, approval decisions, scheduled jobs, other work), their payloads, duplicates
 - scheduled or batch work that is not a customer message
