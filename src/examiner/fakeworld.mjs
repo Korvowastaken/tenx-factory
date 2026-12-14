@@ -15,10 +15,11 @@ export function looseMatch(want, got) {
   if (typeof want === 'string' || typeof want === 'boolean') return norm(want) === norm(got);
   if (Array.isArray(want)) return Array.isArray(got) && want.every(w => got.some(g => looseMatch(w, g)));
   if (typeof want === 'object') {
-    if (!got || typeof got !== 'object') return false;
+    // Operators first: they apply to strings and other non-objects.
     if ('$contains' in want) return typeof got === 'string' && [].concat(want.$contains).every(s => got.toLowerCase().includes(String(s).toLowerCase()));
     if ('$any' in want) return want.$any.some(w => looseMatch(w, got));
     if ('$exists' in want) return want.$exists ? got !== undefined && got !== null : got === undefined || got === null;
+    if (!got || typeof got !== 'object') return false;
     return Object.entries(want).every(([k, w]) => looseMatch(w, got[k]));
   }
   return false;

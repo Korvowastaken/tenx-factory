@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node src/main.mjs",
+    "test": "node --test test/*.test.mjs && node --test sim/",
+    "results": "node scripts/results.mjs",
+    "verify": "node scripts/verify.mjs"
   },
   "keywords": [],
   "author": "",
@@ -13,5 +16,6 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
-  }
+  },
+  "type": "module"
 }
