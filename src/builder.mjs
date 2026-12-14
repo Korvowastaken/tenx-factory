@@ -46,16 +46,21 @@ export function codexUsage() {
   } catch {}
   return null;
 }
-// Owner's cap: Codex weekly usage must stay under 64%. Builds stop at 62% to leave room for the run in progress.
+// Owner's cap: Codex usage must stay under 64% (applied to the five-hour and weekly windows). Builds stop at 62% to leave room for the run in progress.
 const CODEX_WEEKLY_CAP = Number(process.env.TENX_CODEX_WEEKLY_CAP || 62);
 const CODEX_5H_CAP = Number(process.env.TENX_CODEX_5H_CAP || 62);
+
+/** Throws when Codex usage (five-hour or weekly window) is at the owner's cap. Not applied in the sandbox (gateway models). */
+export function assertCodexCaps() {
+  const u = config.sandbox ? null : codexUsage();
+  if (u && u.five_hour >= CODEX_5H_CAP) throw new Error(`Codex 5-hour usage ${u.five_hour}% is at the owner's cap (${CODEX_5H_CAP}%); Codex not started`);
+  if (u && u.weekly >= CODEX_WEEKLY_CAP) throw new Error(`Codex weekly usage ${u.weekly}% is at the owner's cap (${CODEX_WEEKLY_CAP}%); Codex not started`);
+}
 
 /** Run Codex as the builder on `workdir` with `prompt`. Returns { usage, lastMessage, duration_ms }. */
 export async function runBuilder({ workdir, prompt, model, effort = 'medium', timeoutMs = 20 * 60000, gateway }) {
   const t0 = Date.now();
-  const u = config.sandbox ? null : codexUsage();
-  if (u && u.five_hour >= CODEX_5H_CAP) throw new Error(`Codex 5-hour usage ${u.five_hour}% is at the owner's cap (${CODEX_5H_CAP}%); builder not started`);
-  if (u && u.weekly >= CODEX_WEEKLY_CAP) throw new Error(`Codex weekly usage ${u.weekly}% is at the owner's cap (${CODEX_WEEKLY_CAP}%); builder not started`);
+  assertCodexCaps();
   const args = ['exec', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${effort}`, '-c', 'mcp_servers={}',
     '--dangerously-bypass-approvals-and-sandbox', '--json', '-C', workdir];
   const gw = config.sandbox ? gatewayFrom(gateway) : null;

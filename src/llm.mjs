@@ -121,6 +121,7 @@ async function anthropicCall(base, key, model, opts) {
 
 /** A text-only Codex call (no tools needed): read-only sandbox, final message captured. */
 async function codexCall(opts) {
+  (await import('./builder.mjs')).assertCodexCaps();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenx-codex-'));
   const out = path.join(dir, 'last.txt');
   const args = ['exec', '--skip-git-repo-check', '-m', opts.model, '-c', `model_reasoning_effort=${opts.effort || 'low'}`, '-c', 'mcp_servers={}',
