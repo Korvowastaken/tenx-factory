@@ -1,0 +1,7 @@
+BRIEF.md
+node_modules/
+.env
+*.secret
+var/
+.data/
+sim/out/

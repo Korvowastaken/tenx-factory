@@ -1,0 +1,61 @@
+// A fake world for holdout checks: answers read tools from the check's fixtures, records every call,
+// and dedupes calls that carry the same idempotency_key the way the real services do.
+export class FakeWorldError extends Error {
+  constructor(tool, message, transient) { super(`${tool}: ${message}`); this.tool = tool; this.transient = transient; }
+}
+
+const norm = v => (typeof v === 'string' ? v.trim().toLowerCase() : v);
+export function looseMatch(want, got) {
+  if (want === undefined) return true;
+  if (want === null) return got === null || got === undefined;
+  if (typeof want === 'number') {
+    const g = typeof got === 'string' ? Number(got.replace(/[$,]/g, '')) : got;
+    return typeof g === 'number' && Math.abs(g - want) < 0.005;
+  }
+  if (typeof want === 'string' || typeof want === 'boolean') return norm(want) === norm(got);
+  if (Array.isArray(want)) return Array.isArray(got) && want.every(w => got.some(g => looseMatch(w, g)));
+  if (typeof want === 'object') {
+    if (!got || typeof got !== 'object') return false;
+    if ('$contains' in want) return typeof got === 'string' && [].concat(want.$contains).every(s => got.toLowerCase().includes(String(s).toLowerCase()));
+    if ('$any' in want) return want.$any.some(w => looseMatch(w, got));
+    if ('$exists' in want) return want.$exists ? got !== undefined && got !== null : got === undefined || got === null;
+    return Object.entries(want).every(([k, w]) => looseMatch(w, got[k]));
+  }
+  return false;
+}
+
+export function createFakeWorld(fixtures = {}, { mutatingTools = [] } = {}) {
+  const calls = [];       // every call as made
+  const effective = [];   // calls that changed something (first use of an idempotency key)
+  const seenKeys = new Map();
+  const failCounts = new Map();
+  let n = 0;
+  const isMutating = (tool, args) => mutatingTools.includes(tool) || (args && 'idempotency_key' in args);
+
+  async function call(tool, args = {}) {
+    calls.push({ tool, args });
+    const list = fixtures[tool] || [];
+    const fx = list.find(f => looseMatch(f.when, args));
+    if (fx?.error) {
+      const k = `${tool}|${JSON.stringify(fx.when || {})}`;
+      const used = failCounts.get(k) || 0;
+      if (fx.fail_times == null || used < fx.fail_times) {
+        failCounts.set(k, used + 1);
+        throw new FakeWorldError(tool, fx.error, /\b5\d\d\b|unavailable|timeout/i.test(fx.error));
+      }
+    }
+    if (isMutating(tool, args)) {
+      const key = args.idempotency_key ? `${tool}|${args.idempotency_key}` : null;
+      if (key && seenKeys.has(key)) return seenKeys.get(key);
+      n++;
+      let result = fx && 'result' in fx ? structuredClone(fx.result) : (/approval/i.test(tool) ? { approval_id: `AP-${n}`, status: 'pending' } : { ok: true, id: `fx-${n}` });
+      if (fx?.refuse) throw new FakeWorldError(tool, fx.refuse, false);
+      effective.push({ tool, args, result });
+      if (key) seenKeys.set(key, result);
+      return result;
+    }
+    if (fx && 'result' in fx) return structuredClone(fx.result);
+    throw new FakeWorldError(tool, 'not found (no fixture)', false);
+  }
+  return { call, listTools: async () => [], calls, effective };
+}

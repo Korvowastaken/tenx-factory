@@ -1,0 +1,185 @@
+// One model call, routed by model name to a backend:
+//   - "gateway-*"            → the Sim Hours metered gateway (order.model_gateway or SIMHOURS_MODEL_* env)
+//   - "provider/model" names → OpenRouter (VPS only; hard daily cap, see guards.mjs)
+//   - gpt-* names            → Codex CLI (subscription; billed $0 per call, tokens recorded)
+// Every call is written to the ledger by the caller with the usage this returns.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { config } from './config.mjs';
+import { openrouterAllowed, addOpenrouterSpend } from './guards.mjs';
+import { log } from './log.mjs';
+
+export class ModelUnavailable extends Error {}
+
+/** Resolve gateway addresses: from the order's model_gateway if given, else from SIMHOURS_MODEL_* env. */
+export function gatewayFrom(modelGateway) {
+  const g = modelGateway || {};
+  const pick = (...ks) => { for (const k of ks) { const v = k.split('.').reduce((o, p) => o?.[p], g); if (v) return v; } return null; };
+  const gw = {
+    openaiBaseUrl: pick('openai_base_url', 'openai.base_url', 'openai_url', 'addresses.openai', 'base_urls.openai') || config.models.openaiBaseUrl,
+    anthropicBaseUrl: pick('anthropic_base_url', 'anthropic.base_url', 'anthropic_url', 'addresses.anthropic', 'base_urls.anthropic') || config.models.anthropicBaseUrl,
+    apiKey: pick('api_key', 'key', 'token') || config.models.apiKey,
+    models: pick('models') || null,
+    budgetUsd: pick('budget_usd', 'budget') || null,
+  };
+  return gw.apiKey && (gw.openaiBaseUrl || gw.anthropicBaseUrl) ? gw : null;
+}
+
+function gatewayModel(gw, kind) {
+  // kind: openai-default | openai-small | anthropic-default
+  const list = Array.isArray(gw.models) ? gw.models.map(m => (typeof m === 'string' ? m : m.id || m.name)) : [];
+  const env = process.env;
+  if (kind === 'anthropic-default') return env.TENX_GATEWAY_ANTHROPIC_MODEL || list.find(m => /claude.*sonnet/i.test(m)) || list.find(m => /claude/i.test(m)) || 'claude-sonnet-5-5';
+  if (kind === 'openai-small') return env.TENX_GATEWAY_SMALL_MODEL || list.find(m => /mini|nano|flash|haiku/i.test(m)) || 'gpt-5-mini';
+  return env.TENX_GATEWAY_OPENAI_MODEL || list.find(m => /^gpt|^o\d/i.test(m)) || 'gpt-5';
+}
+
+/**
+ * call({ model, system, user, schema?, maxTokens?, effort?, gateway?, timeoutMs? })
+ * → { text, json, model, backend, usage: { input, cached, output }, cost_usd, duration_ms }
+ */
+export async function callModel(opts) {
+  const t0 = Date.now();
+  let r;
+  const gw = gatewayFrom(opts.gateway);
+  if (opts.model.startsWith('gateway-')) {
+    if (!gw) throw new ModelUnavailable('no model gateway configured');
+    const kind = opts.model.replace('gateway-', '');
+    r = kind.startsWith('anthropic') && gw.anthropicBaseUrl
+      ? await anthropicCall(gw.anthropicBaseUrl, gw.apiKey, gatewayModel(gw, kind), opts)
+      : await openaiCall(gw.openaiBaseUrl, gw.apiKey, gatewayModel(gw, kind), opts, 'gateway');
+  } else if (opts.model.includes('/')) {
+    if (!config.models.openrouterKey) throw new ModelUnavailable('no OpenRouter key');
+    if (!openrouterAllowed(0.02)) throw new ModelUnavailable('OpenRouter daily cap reached');
+    r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, opts.model, opts, 'openrouter');
+    addOpenrouterSpend(r.cost_usd || 0);
+  } else {
+    r = await codexCall(opts);
+  }
+  r.duration_ms = Date.now() - t0;
+  if (opts.schema) r.json = parseJson(r.text);
+  return r;
+}
+
+export function parseJson(text) {
+  if (text == null) return null;
+  const s = String(text).trim();
+  try { return JSON.parse(s); } catch {}
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) { try { return JSON.parse(fence[1]); } catch {} }
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { return JSON.parse(s.slice(a, b + 1)); } catch {} }
+  return null;
+}
+
+async function openaiCall(base, key, model, opts, backend) {
+  const body = {
+    model, max_tokens: opts.maxTokens || 4000, temperature: 0,
+    messages: [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: opts.user }],
+  };
+  if (opts.schema) body.response_format = { type: 'json_schema', json_schema: { name: 'out', strict: false, schema: opts.schema } };
+  if (backend === 'openrouter') body.usage = { include: true };
+  const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(opts.timeoutMs || 120000),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    // Some gateways reject response_format: retry once without it.
+    if (opts.schema && res.status === 400 && !opts._noFormat) return openaiCall(base, key, model, { ...opts, schema: null, _noFormat: true, user: opts.user + '\n\nAnswer with JSON only.' }, backend);
+    throw new Error(`${backend} ${res.status}: ${JSON.stringify(j).slice(0, 300)}`);
+  }
+  const u = j.usage || {};
+  return {
+    text: j.choices?.[0]?.message?.content ?? '', model: j.model || model, backend,
+    usage: { input: u.prompt_tokens || 0, cached: u.prompt_tokens_details?.cached_tokens || 0, output: u.completion_tokens || 0 },
+    cost_usd: typeof u.cost === 'number' ? u.cost : null,
+  };
+}
+
+async function anthropicCall(base, key, model, opts) {
+  const body = {
+    model, max_tokens: opts.maxTokens || 4000, temperature: 0,
+    system: (opts.system || '') + (opts.schema ? `\n\nAnswer with one JSON object matching this JSON schema, nothing else:\n${JSON.stringify(opts.schema)}` : ''),
+    messages: [{ role: 'user', content: opts.user }],
+  };
+  const res = await fetch(`${base.replace(/\/$/, '')}/v1/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key, authorization: `Bearer ${key}`, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(opts.timeoutMs || 120000),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`gateway-anthropic ${res.status}: ${JSON.stringify(j).slice(0, 300)}`);
+  const u = j.usage || {};
+  return {
+    text: (j.content || []).filter(c => c.type === 'text').map(c => c.text).join(''), model: j.model || model, backend: 'gateway',
+    usage: { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 },
+    cost_usd: null,
+  };
+}
+
+/** A text-only Codex call (no tools needed): read-only sandbox, final message captured. */
+async function codexCall(opts) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenx-codex-'));
+  const out = path.join(dir, 'last.txt');
+  const args = ['exec', '--skip-git-repo-check', '-m', opts.model, '-c', `model_reasoning_effort=${opts.effort || 'low'}`, '-c', 'mcp_servers={}',
+    '--sandbox', 'read-only', '--json', '-C', dir, '--output-last-message', out];
+  if (opts.schema) { fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify(strictify(opts.schema))); args.push('--output-schema', path.join(dir, 'schema.json')); }
+  const prompt = (opts.system ? opts.system + '\n\n' : '') + opts.user + (opts.schema ? '\n\nYour final message must be only the JSON object.' : '');
+  const { usage } = await runCodex(args, prompt, opts.timeoutMs || 600000);
+  const text = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '';
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { text, model: opts.model, backend: 'codex-cli', usage, cost_usd: 0 };
+}
+
+// Codex's --output-schema wants strict JSON schemas (additionalProperties false, every property required).
+function strictify(s) {
+  if (!s || typeof s !== 'object') return s;
+  if (Array.isArray(s)) return s.map(strictify);
+  const o = { ...s };
+  if (o.type === 'object' && o.properties) {
+    o.additionalProperties = false;
+    o.required = Object.keys(o.properties);
+    o.properties = Object.fromEntries(Object.entries(o.properties).map(([k, v]) => [k, strictify(v)]));
+  }
+  if (o.items) o.items = strictify(o.items);
+  for (const k of ['anyOf', 'oneOf']) if (o[k]) o[k] = o[k].map(strictify);
+  return o;
+}
+
+/** Run `codex <args>` with the prompt on stdin; parse --json events for usage. */
+export function runCodex(args, prompt, timeoutMs, { wrap = null, cwd } = {}) {
+  return new Promise((resolve, reject) => {
+    const cmd = wrap ? wrap.cmd : 'codex';
+    const full = wrap ? [...wrap.args, 'codex', ...args, '-'] : [...args, '-'];
+    const child = spawn(cmd, full, { cwd, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const usage = { input: 0, cached: 0, output: 0, reasoning: 0 };
+    let lastMessage = '', buf = '', errTail = '';
+    const timer = setTimeout(() => { child.kill('SIGTERM'); }, timeoutMs);
+    child.stdout.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line.startsWith('{')) continue;
+        try {
+          const e = JSON.parse(line);
+          if (e.type === 'turn.completed' && e.usage) {
+            usage.input += e.usage.input_tokens || 0; usage.cached += e.usage.cached_input_tokens || 0;
+            usage.output += e.usage.output_tokens || 0; usage.reasoning += e.usage.reasoning_output_tokens || 0;
+          }
+          if (e.type === 'item.completed' && e.item?.type === 'agent_message') lastMessage = e.item.text;
+        } catch {}
+      }
+    });
+    child.stderr.on('data', d => { errTail = (errTail + d).slice(-2000); });
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0 && !lastMessage) { log('codex.failed', { code, err: errTail.slice(-500) }); return reject(new Error(`codex exited ${code}: ${errTail.slice(-300)}`)); }
+      resolve({ code, usage, lastMessage });
+    });
+    child.stdin.end(prompt);
+  });
+}

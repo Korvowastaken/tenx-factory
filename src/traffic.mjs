@@ -1,0 +1,84 @@
+// The traffic channel: deliver → the product's live version.
+// - request_id idempotency: the first result is stored and returned for every repeat; a repeat that arrives
+//   while the first is still running waits for it instead of running twice.
+// - Every answer records served_by_version.
+// - Versions are leased per request, so a blue-green switch drains the old version only after its in-flight
+//   requests finish (see deploy.mjs).
+import { products, deliveries, orders } from './store.mjs';
+import { liveTarget, lease } from './deploy.mjs';
+import { appendJsonl, safeName } from './records.mjs';
+import { isKilled } from './guards.mjs';
+import { log } from './log.mjs';
+
+const inFlight = new Map(); // request_id → Promise<result>
+
+function stored(row) {
+  return { request_id: row.request_id, status: row.status, served_by_version: row.served_by_version, summary: row.summary };
+}
+
+export async function deliver(args) {
+  const { product_id, request_id, kind } = args;
+  const prev = deliveries.get(request_id);
+  if (prev && prev.status !== 'in_flight') { deliveries.bumpAttempts(request_id); log('traffic.repeat', { request_id }); return stored(prev); }
+  if (inFlight.has(request_id)) { deliveries.bumpAttempts(request_id); log('traffic.repeat_inflight', { request_id }); return inFlight.get(request_id); }
+
+  const p = handle(args).finally(() => inFlight.delete(request_id));
+  inFlight.set(request_id, p);
+  return p;
+}
+
+async function handle(args) {
+  const { product_id, request_id, kind, virtual_now, payload } = args;
+  const t0 = Date.now();
+  const product = products.get(product_id);
+  deliveries.insert({ request_id, product_id, run_id: product?.run_id, kind, virtual_now, payload });
+
+  const finish = r => {
+    const result = { request_id, status: r.status, served_by_version: r.served_by_version ?? null, summary: r.summary ?? '' };
+    const latency_ms = Date.now() - t0;
+    deliveries.finish(request_id, { ...result, latency_ms });
+    appendJsonl(`deliveries/${safeName(product?.run_id || 'no-run')}.jsonl`, {
+      request_id, product_id, kind, virtual_now, status: result.status, served_by_version: result.served_by_version,
+      received_at: new Date(t0).toISOString(), answered_at: new Date().toISOString(), latency_ms, summary: result.summary,
+    });
+    log('traffic.answered', { request_id, kind, status: result.status, version: result.served_by_version, latency_ms });
+    return result;
+  };
+
+  if (!product) return finish({ status: 'rejected', summary: `unknown product_id ${product_id}` });
+  if (isKilled(product)) return finish({ status: 'rejected', served_by_version: product.live_version, summary: 'kill switch is on for this product; nothing was done' });
+
+  const deadline = product.deadline_ms || 60000;
+  const soft = Math.max(5000, Math.min(deadline * 0.75, deadline - 15000));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const target = liveTarget(product_id);
+    if (!target) {
+      // No live version yet (e.g. still building): wait a little for one, then reject.
+      if (Date.now() - t0 < soft - 2000) { await new Promise(r => setTimeout(r, 2000)); attempt--; continue; }
+      return finish({ status: 'rejected', summary: 'no live version of this product' });
+    }
+    const release = lease(product_id, target.version);
+    try {
+      const body = JSON.stringify({ product_id, request_id, kind, virtual_now, payload });
+      const call = fetch(`http://127.0.0.1:${target.port}/deliver`, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+        .then(async r => ({ ok: r.ok, code: r.status, body: await r.json().catch(() => ({})) }));
+      const remaining = soft - (Date.now() - t0);
+      const timer = new Promise(r => setTimeout(() => r({ timeout: true }), Math.max(1000, remaining)));
+      const res = await Promise.race([call, timer]);
+      if (res.timeout) {
+        // The app keeps working; answer within the deadline as deferred. The lease is released when the call ends.
+        call.finally(release).catch(() => {});
+        return finish({ status: 'deferred', served_by_version: target.version, summary: 'accepted; still processing (will finish in the background)' });
+      }
+      release();
+      if (res.ok && res.body?.status) return finish({ status: res.body.status, served_by_version: target.version, summary: res.body.summary });
+      log('traffic.app_error', { request_id, version: target.version, code: res.code, body: res.body });
+      if (attempt === 1) return finish({ status: 'deferred', served_by_version: target.version, summary: `app error (${res.code}); queued for a person` });
+    } catch (e) {
+      release();
+      log('traffic.connect_error', { request_id, version: target.version, error: String(e) });
+      if (attempt === 1) return finish({ status: 'deferred', served_by_version: target.version, summary: 'app unreachable; queued for a person' });
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}

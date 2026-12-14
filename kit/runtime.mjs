@@ -1,0 +1,137 @@
+// The runtime every product app runs on. The product's own code is app/logic.mjs:
+//   export async function handle(delivery, ctx) → { status: 'handled'|'deferred'|'rejected', summary }
+// ctx gives the logic the only ways it may touch the world: read tools, effects (journaled, idempotent,
+// money-guarded), approvals, the reader for customer text, and money/date helpers.
+import fs from 'node:fs';
+import path from 'node:path';
+import { openJournal, idemKey } from './journal.mjs';
+import * as money from './money.mjs';
+import * as dates from './dates.mjs';
+import { createReader } from './reader.mjs';
+
+export class GuardError extends Error {}
+
+export function createRuntime({ productId, version, policy, logic, world, stateDir, killFile, reader, log = () => {} }) {
+  fs.mkdirSync(stateDir, { recursive: true });
+  const { q } = openJournal(stateDir);
+  const audit = fs.createWriteStream(path.join(stateDir, 'audit.jsonl'), { flags: 'a' });
+  const guard = policy.guard || {};
+  const moneyTools = guard.money_tools || {};               // { tool: amountField }
+  const limitCents = guard.approval_limit == null ? null : money.toCents(guard.approval_limit);
+  const locks = new Map();
+  const read = reader || createReader({ stateDir, q, productId, version });
+
+  async function withLock(k, fn) {
+    const prev = locks.get(k) || Promise.resolve();
+    let release; const next = new Promise(r => (release = r));
+    locks.set(k, prev.then(() => next));
+    await prev;
+    try { return await fn(); } finally { release(); if (locks.get(k) === next) locks.delete(k); }
+  }
+
+  function makeCtx(delivery) {
+    const rid = delivery.request_id;
+    const trail = [];
+    const note = (ev, f) => { const e = { ts: new Date().toISOString(), request_id: rid, version, ev, ...f }; trail.push(e); audit.write(JSON.stringify(e) + '\n'); log(ev, f); };
+
+    async function effect(tool, args, opts = {}) {
+      if (!opts.key) throw new Error(`effect ${tool} needs a stable business key`);
+      if (killFile && fs.existsSync(killFile)) throw new GuardError('kill switch is on: no side effects');
+      // Money guard: an amount above the approval limit needs a recorded approval for at least that amount.
+      if (moneyTools[tool]) {
+        const amt = money.toCents(args[moneyTools[tool]]);
+        if (!(amt > 0)) throw new GuardError(`${tool}: amount must be positive`);
+        if (limitCents != null && amt > limitCents) {
+          const ap = opts.approvalId ? q.apGet.get(opts.approvalId) : null;
+          if (!ap || ap.decision !== 'approved' || ap.amount_cents < amt) {
+            note('guard.blocked', { tool, key: opts.key, amount: money.fmt(amt), approval: opts.approvalId || null });
+            throw new GuardError(`${tool} ${money.fmt(amt)} is above the approval limit and has no matching approval`);
+          }
+        }
+      }
+      const prev = q.getEffect.get(opts.key);
+      if (prev?.status === 'done') { note('effect.replayed', { tool, key: opts.key }); return JSON.parse(prev.result_json); }
+      if (prev?.status === 'pending') {
+        // Another request (or the other version during a switch) is doing it now: wait for its result.
+        for (let i = 0; i < 80; i++) {
+          await new Promise(r => setTimeout(r, 250));
+          const p = q.getEffect.get(opts.key);
+          if (p?.status === 'done') { note('effect.replayed', { tool, key: opts.key }); return JSON.parse(p.result_json); }
+          if (!p) break;
+        }
+      }
+      q.claim.run(opts.key, tool, JSON.stringify(args), version, rid, new Date().toISOString());
+      const full = { ...args, idempotency_key: idemKey(productId, opts.key) };
+      try {
+        const res = await world.call(tool, full);
+        q.done.run('done', JSON.stringify(res ?? {}), new Date().toISOString(), opts.key);
+        note('effect.done', { tool, key: opts.key, args: summarize(args) });
+        if (opts.approvalRequest) {
+          const id = res?.approval_id ?? res?.id ?? res?.approval?.id;
+          if (id) q.apIns.run(String(id), opts.approvalRequest.subject ?? null, opts.approvalRequest.operation ?? tool,
+            money.toCents(opts.approvalRequest.amount), opts.key, new Date().toISOString(), JSON.stringify(opts.approvalRequest.meta ?? {}));
+        }
+        return res;
+      } catch (e) {
+        q.unclaim.run(opts.key);
+        note('effect.failed', { tool, key: opts.key, error: String(e?.message || e).slice(0, 300) });
+        throw e;
+      }
+    }
+
+    const approvals = {
+      get: id => q.apGet.get(String(id)) || null,
+      forSubject: s => q.apBySubject.all(String(s)),
+      /** Record a decision once. Returns { first, approval }; a repeated event returns first=false. */
+      decide(id, decision, eventId) {
+        const before = q.apGet.get(String(id));
+        if (!before) return { first: false, approval: null };
+        const r = q.apDecide.run(String(decision), eventId ?? null, new Date().toISOString(), String(id));
+        return { first: r.changes === 1, approval: q.apGet.get(String(id)) };
+      },
+    };
+
+    const state = {
+      get: k => { const r = q.kvGet.get(k); return r ? JSON.parse(r.v) : null; },
+      set: (k, v) => q.kvSet.run(k, JSON.stringify(v)),
+    };
+
+    return {
+      productId, version, policy, delivery,
+      now: new Date(delivery.virtual_now || Date.now()), virtualNow: delivery.virtual_now,
+      call: (tool, args) => world.call(tool, args),   // reads only; use effect() for anything that changes the world
+      effect, approvals, state, money, dates,
+      read: (opts) => read({ ...opts, requestId: rid }),
+      lock: withLock,
+      log: (ev, f = {}) => note(ev, f),
+      trail,
+    };
+  }
+
+  async function deliver(delivery) {
+    const cached = q.kvGet.get(`req:${delivery.request_id}`);
+    if (cached) return JSON.parse(cached.v);
+    const ctx = makeCtx(delivery);
+    let out;
+    try {
+      out = await logic.handle(delivery, ctx);
+      if (!out || !['handled', 'deferred', 'rejected'].includes(out.status)) out = { status: 'handled', summary: String(out?.summary ?? '') };
+    } catch (e) {
+      ctx.log('handle.error', { error: String(e?.stack || e).slice(0, 800) });
+      out = { status: 'deferred', summary: e instanceof GuardError ? `stopped by guard: ${e.message}` : `error, left for a person: ${String(e?.message || e).slice(0, 200)}` };
+      if (typeof logic.onError === 'function') {
+        try { out = (await logic.onError(delivery, ctx, e)) || out; } catch (e2) { ctx.log('onError.failed', { error: String(e2) }); }
+      }
+    }
+    q.kvSet.run(`req:${delivery.request_id}`, JSON.stringify(out));
+    return out;
+  }
+
+  return { deliver };
+}
+
+function summarize(args) {
+  const o = {};
+  for (const [k, v] of Object.entries(args || {})) o[k] = typeof v === 'string' && v.length > 120 ? v.slice(0, 120) + '…' : v;
+  return o;
+}

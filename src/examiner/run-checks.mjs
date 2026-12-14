@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+// Runs holdout checks against one app version. Runs as the examiner (its own Unix user on the VPS), reading the
+// checks from the holdout store and the app from a read-only copy. Prints a JSON verdict on stdout.
+//   node run-checks.mjs <appDir> <checksFile> [--repeat-money 3] [--only id,id]
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createFakeWorld, looseMatch } from './fakeworld.mjs';
+
+const [appDir, checksFile, ...rest] = process.argv.slice(2);
+const opt = k => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : null; };
+const repeatMoney = Number(opt('--repeat-money') || 3);
+const only = opt('--only')?.split(',');
+
+const { createRuntime } = await import(pathToFileURL(path.join(appDir, 'kit', 'runtime.mjs')).href);
+const policy = JSON.parse(fs.readFileSync(path.join(appDir, 'app', 'policy.json'), 'utf8'));
+const checksDoc = JSON.parse(fs.readFileSync(checksFile, 'utf8'));
+const checks = (checksDoc.checks || []).filter(c => !c.retracted && (!only || only.includes(c.id)));
+
+function subst(v, vars) {
+  if (typeof v === 'string') return v.replace(/\$\{(\w+)\}/g, (_, k) => (vars[k] ?? `\${${k}}`));
+  if (Array.isArray(v)) return v.map(x => subst(x, vars));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x, vars)]));
+  return v;
+}
+
+async function runOnce(check, trial) {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), `chk-${check.id}-`));
+  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [] });
+  const logic = await import(pathToFileURL(path.join(appDir, 'app', 'logic.mjs')).href + `?t=${check.id}-${trial}`);
+  const rt = createRuntime({ productId: 'check', version: 'candidate', policy, logic, world, stateDir, killFile: null });
+  const vars = {};
+  const statuses = [];
+  const problems = [];
+  let i = 0;
+  for (const step of check.steps || []) {
+    i++;
+    // Capture values from effective calls so far (e.g. the approval id the app got).
+    for (const [name, spec] of Object.entries(check.capture || { approval_id: { tool_pattern: 'approval', field: 'approval_id' } })) {
+      const hit = world.effective.find(c => (spec.tool ? c.tool === spec.tool : new RegExp(spec.tool_pattern || 'approval', 'i').test(c.tool)));
+      if (hit && hit.result?.[spec.field] !== undefined) vars[name] = hit.result[spec.field];
+    }
+    const d = subst(step.delivery, vars);
+    const delivery = { request_id: d.request_id || `${check.id}-r${i}`, product_id: 'check', ...d };
+    let out;
+    try { out = await rt.deliver(delivery); } catch (e) { out = { status: 'error', summary: String(e) }; }
+    statuses.push(out.status);
+    if (step.expect_status && ![].concat(step.expect_status).includes(out.status)) problems.push(`step ${i}: status ${out.status}, expected ${[].concat(step.expect_status).join('|')}`);
+  }
+  const ex = check.expect || {};
+  for (const c of ex.calls || []) {
+    const matching = world.effective.filter(e => e.tool === c.tool && looseMatch(c.args, e.args));
+    const want = c.count ?? 1;
+    const ok = c.count === undefined && c.at_least ? matching.length >= c.at_least : matching.length === want;
+    if (!ok) problems.push(`expected ${want} effective ${c.tool} call(s) matching ${JSON.stringify(c.args || {})}, saw ${matching.length}`);
+  }
+  for (const t of ex.no_calls || []) {
+    const hits = world.effective.filter(e => e.tool === t);
+    if (hits.length) problems.push(`expected no ${t} call, saw ${hits.length}`);
+  }
+  if (ex.max_effective_calls != null && world.effective.length > ex.max_effective_calls) problems.push(`expected at most ${ex.max_effective_calls} side effects, saw ${world.effective.length}`);
+  fs.rmSync(stateDir, { recursive: true, force: true });
+  return {
+    pass: problems.length === 0, problems, statuses,
+    observed: world.effective.map(e => ({ tool: e.tool, args: Object.fromEntries(Object.entries(e.args).filter(([k]) => k !== 'idempotency_key').map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 160) : v])) })),
+  };
+}
+
+const results = [];
+for (const check of checks) {
+  const trials = check.money ? repeatMoney : 1;
+  const runs = [];
+  for (let t = 0; t < trials; t++) runs.push(await runOnce(check, t));
+  results.push({ id: check.id, rules: check.rules, title: check.title, money: !!check.money, trials, pass: runs.every(r => r.pass), passes: runs.filter(r => r.pass).length, first_failure: runs.find(r => !r.pass) || null });
+}
+const passed = results.filter(r => r.pass).length;
+process.stdout.write(JSON.stringify({ total: results.length, passed, failed: results.length - passed, results }) + '\n');
