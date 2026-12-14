@@ -149,11 +149,11 @@ function strictify(s) {
 }
 
 /** Run `codex <args>` with the prompt on stdin; parse --json events for usage. */
-export function runCodex(args, prompt, timeoutMs, { wrap = null, cwd } = {}) {
+export function runCodex(args, prompt, timeoutMs, { wrap = null, cwd, env: extraEnv = {} } = {}) {
   return new Promise((resolve, reject) => {
     const cmd = wrap ? wrap.cmd : 'codex';
     const full = wrap ? [...wrap.args, 'codex', ...args, '-'] : [...args, '-'];
-    const child = spawn(cmd, full, { cwd, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, full, { cwd, env: { ...process.env, NO_COLOR: '1', ...extraEnv }, stdio: ['pipe', 'pipe', 'pipe'] });
     const usage = { input: 0, cached: 0, output: 0, reasoning: 0 };
     let lastMessage = '', buf = '', errTail = '';
     const timer = setTimeout(() => { child.kill('SIGTERM'); }, timeoutMs);

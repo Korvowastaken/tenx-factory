@@ -67,6 +67,9 @@ export async function runBuilder({ workdir, prompt, model, effort = 'medium', ti
     for (const d of ['state', 'logs', 'kill']) { try { fs.chmodSync(path.join(config.home, d), 0o700); } catch {} }
     fs.chmodSync(config.home, 0o711);
   }
-  const r = await runCodex(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir });
+  let productId;
+  try { productId = JSON.parse(fs.readFileSync(path.join(workdir, 'product.json'), 'utf8')).product_id; } catch {}
+  const r = await runCodex(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir,
+    env: { HARNESS_URL: `http://127.0.0.1:${config.internalPort}`, ...(productId ? { PRODUCT_ID: productId } : {}) } });
   return { ...r, duration_ms: Date.now() - t0 };
 }

@@ -27,7 +27,7 @@ function subst(v, vars) {
 
 async function runOnce(check, trial) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), `chk-${check.id}-`));
-  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [] });
+  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [], samples: checksDoc.samples || null });
   const logic = await import(pathToFileURL(path.join(appDir, 'app', 'logic.mjs')).href + `?t=${check.id}-${trial}`);
   const rt = createRuntime({ productId: 'check', version: 'candidate', policy, logic, world, stateDir, killFile: null });
   const vars = {};
@@ -71,7 +71,10 @@ const results = [];
 for (const check of checks) {
   const trials = check.money ? repeatMoney : 1;
   const runs = [];
-  for (let t = 0; t < trials; t++) runs.push(await runOnce(check, t));
+  for (let t = 0; t < trials; t++) {
+    try { runs.push(await runOnce(check, t)); }
+    catch (e) { runs.push({ pass: false, problems: [`check crashed: ${String(e?.message || e).slice(0, 200)}`], statuses: [], observed: [] }); }
+  }
   results.push({ id: check.id, rules: check.rules, title: check.title, money: !!check.money, trials, pass: runs.every(r => r.pass), passes: runs.filter(r => r.pass).length, first_failure: runs.find(r => !r.pass) || null });
 }
 const passed = results.filter(r => r.pass).length;

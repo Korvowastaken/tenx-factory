@@ -24,7 +24,9 @@ export function looseMatch(want, got) {
   return false;
 }
 
-export function createFakeWorld(fixtures = {}, { mutatingTools = [] } = {}) {
+const emptied = v => Array.isArray(v) ? [] : (v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, emptied(x)])) : v);
+
+export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = null } = {}) {
   const calls = [];       // every call as made
   const effective = [];   // calls that changed something (first use of an idempotency key)
   const seenKeys = new Map();
@@ -55,6 +57,10 @@ export function createFakeWorld(fixtures = {}, { mutatingTools = [] } = {}) {
       return result;
     }
     if (fx && 'result' in fx) return structuredClone(fx.result);
+    // A search/list tool with no fixture: the real service would answer "no results", so answer with the
+    // practice sample's shape and every list emptied.
+    const sample = samples?.[tool]?.find(x => x.result && !x.result.error)?.result;
+    if (sample && /find|search|list|returns|history/i.test(tool)) return emptied(structuredClone(sample));
     throw new FakeWorldError(tool, 'not found (no fixture)', false);
   }
   return { call, listTools: async () => [], calls, effective };

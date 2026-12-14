@@ -14,7 +14,7 @@ export class GuardError extends Error {}
 export function createRuntime({ productId, version, policy, logic, world, stateDir, killFile, reader, log = () => {} }) {
   fs.mkdirSync(stateDir, { recursive: true });
   const { q } = openJournal(stateDir);
-  const audit = fs.createWriteStream(path.join(stateDir, 'audit.jsonl'), { flags: 'a' });
+  const auditFile = path.join(stateDir, 'audit.jsonl');
   const guard = policy.guard || {};
   const moneyTools = guard.money_tools || {};               // { tool: amountField }
   const limitCents = guard.approval_limit == null ? null : money.toCents(guard.approval_limit);
@@ -32,7 +32,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
   function makeCtx(delivery) {
     const rid = delivery.request_id;
     const trail = [];
-    const note = (ev, f) => { const e = { ts: new Date().toISOString(), request_id: rid, version, ev, ...f }; trail.push(e); audit.write(JSON.stringify(e) + '\n'); log(ev, f); };
+    const note = (ev, f) => { const e = { ts: new Date().toISOString(), request_id: rid, version, ev, ...f }; trail.push(e); try { fs.appendFileSync(auditFile, JSON.stringify(e) + '\n'); } catch {} log(ev, f); };
 
     async function effect(tool, args, opts = {}) {
       if (!opts.key) throw new Error(`effect ${tool} needs a stable business key`);

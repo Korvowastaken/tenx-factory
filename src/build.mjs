@@ -10,7 +10,7 @@ import { orders, products, versions, kvGet, kvSet } from './store.mjs';
 import { factoryWorld } from './worldfactory.mjs';
 import { discover } from './discovery.mjs';
 import { writeMold, compilePolicy, diffMolds } from './mold.mjs';
-import { examine, saveChecks, uncovered, readHoldout, holdoutFile } from './examiner.mjs';
+import { examine, saveChecks, uncovered, readHoldout, holdoutFile, validateFixtures } from './examiner.mjs';
 import { gate, mutationRun } from './gate.mjs';
 import { runBuilder } from './builder.mjs';
 import { createProductRepo, openIssue, closeIssue, commitAndPush, commitOnRemote, git } from './repo.mjs';
@@ -106,11 +106,18 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
   let samples = null;
   try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
   let doc = await examine({ order, product, mold, toolSchemas, samples, prior, gateway: gatewayOf(order) });
+  const v1 = validateFixtures(doc.checks, samples);
+  doc.checks = v1.kept;
+  doc.dropped = v1.dropped;
   const missing = uncovered(mold, doc.checks);
   if (missing.length) {
     const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) });
-    doc.checks.push(...(more.checks || []));
+    const v2 = validateFixtures(more.checks || [], samples);
+    doc.checks.push(...v2.kept);
+    doc.dropped.push(...v2.dropped);
   }
+  doc.samples = samples; // the fake world uses them to answer an unfixtured search with an empty result
+  if (doc.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: doc.dropped });
   doc.mold_version = mold.mold_version;
   doc.examiner_model = route('examine').model;
   await saveChecks(product.product_id, mold.mold_version, doc);
@@ -126,7 +133,7 @@ async function appeal({ order, product, mold, checksDoc, failing }) {
       const out = await callModel({
         model: r.model, gateway: gatewayOf(order), maxTokens: 4000,
         schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
-        system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold.',
+        system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold, OR its fixtures leave out data the mold says the app must read (then the app is right to hand off, and the check must be retracted so it can be rewritten).',
         user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nFailed checks, with what the app did:\n${JSON.stringify(failing).slice(0, 20000)}`,
       });
       return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
