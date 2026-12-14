@@ -1,0 +1,17 @@
+# Public front door: TLS by Caddy (Let's Encrypt), stable name from sslip.io for this VPS's IPv4.
+77-216-252-43.sslip.io {
+	encode gzip
+	@frontdoor path /mcp /mcp/* /healthz
+	handle @frontdoor {
+		reverse_proxy 127.0.0.1:8787 {
+			flush_interval -1
+			transport http {
+				read_timeout 180s
+				write_timeout 180s
+			}
+		}
+	}
+	handle {
+		respond "tenx-factory front door: POST /mcp" 404
+	}
+}

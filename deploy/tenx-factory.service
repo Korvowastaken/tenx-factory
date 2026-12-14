@@ -1,0 +1,19 @@
+[Unit]
+Description=tenx-factory delivery harness (front door, stage loop, live apps)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=t3
+WorkingDirectory=/home/t3/projects/tenx-factory
+Environment=NODE_NO_WARNINGS=1
+Environment=TENX_QUIET=1
+Environment=PATH=/home/t3/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node src/main.mjs
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

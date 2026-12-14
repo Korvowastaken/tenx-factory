@@ -58,4 +58,6 @@ export const config = {
   gitAuthor: { name: env.TENX_GIT_NAME || 'Robel Yakob', email: env.TENX_GIT_EMAIL || '107710628+Korvowastaken@users.noreply.github.com' },
 };
 
+// In the sandbox image the harness runs as root and builders as another user: files the harness creates are private by default.
+if (sandbox) process.umask(0o077);
 fs.mkdirSync(config.home, { recursive: true });

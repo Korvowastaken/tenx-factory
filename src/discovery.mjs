@@ -20,7 +20,7 @@ const CHECKLIST = `
 - replies: tone, length, sign-off, what each reply must name (e.g. the rule it rests on)
 - dates and time: which date counts (delivery, purchase, event), day 0 or day 1, time zone, business days or calendar days
 - systems: which tools to use for what, error behaviour (5xx, timeouts, retries), idempotency keys, test mode
-- events: every delivery kind the app will receive (customer messages, approval decisions, scheduled jobs, other work), their payloads, duplicates
+- events: every delivery kind the app will receive (the contract's common kinds are ticket.created, approval.decided, schedule.<name>; ask who knows of others and their payloads) (customer messages, approval decisions, scheduled jobs, other work), their payloads, duplicates
 - scheduled or batch work that is not a customer message
 - things people know that are not written down: recent incidents, unwritten exceptions, what the last tools got wrong
 - how often rules change and who decides`;

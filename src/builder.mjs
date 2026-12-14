@@ -60,6 +60,13 @@ export async function runBuilder({ workdir, prompt, model, effort = 'medium', ti
   if (gw?.openaiBaseUrl) {
     args.push('-c', 'model_provider=simhours', '-c', `model_providers.simhours={name="simhours",base_url="${gw.openaiBaseUrl}",env_key="SIMHOURS_MODEL_API_KEY",wire_api="chat"}`);
   }
+  if (config.sandbox) {
+    // The builder user owns only the product workspace; the harness state dir stays root-only.
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('chown', ['-R', 'builder:builder', workdir]);
+    for (const d of ['state', 'logs', 'kill']) { try { fs.chmodSync(path.join(config.home, d), 0o700); } catch {} }
+    fs.chmodSync(config.home, 0o711);
+  }
   const r = await runCodex(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir });
   return { ...r, duration_ms: Date.now() - t0 };
 }

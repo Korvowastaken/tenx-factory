@@ -23,8 +23,19 @@ export function assertBudget(runId, needUsd = 0) {
   if (spent(runId) + needUsd > config.budgetUsd) throw new BudgetExceeded(`run ${runId} budget $${config.budgetUsd} reached (spent $${spent(runId).toFixed(4)})`);
 }
 
-// OpenRouter daily cap (owner's instruction: at most $3 a day).
+// OpenRouter daily cap (owner's instruction: at most $3 a day). OpenRouter's own usage_daily figure is the
+// authority (shared by every harness instance on this key); local spend is added between readings.
 const OR_CAP = Number(process.env.TENX_OPENROUTER_DAILY_USD || 3);
-export function openrouterSpendToday() { return kvGet(`openrouter:${new Date().toISOString().slice(0, 10)}`, 0); }
-export function addOpenrouterSpend(usd) { const k = `openrouter:${new Date().toISOString().slice(0, 10)}`; kvSet(k, kvGet(k, 0) + (usd || 0)); }
-export function openrouterAllowed(estUsd = 0.01) { return openrouterSpendToday() + estUsd <= OR_CAP; }
+let orCache = { at: 0, usage: 0, local: 0 };
+export async function openrouterSpendToday() {
+  if (Date.now() - orCache.at > 30000 && process.env.OPENROUTER_API_KEY) {
+    try {
+      const r = await fetch('https://openrouter.ai/api/v1/key', { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` }, signal: AbortSignal.timeout(10000) });
+      const d = (await r.json()).data;
+      if (typeof d?.usage_daily === 'number') orCache = { at: Date.now(), usage: d.usage_daily, local: 0 };
+    } catch {}
+  }
+  return orCache.usage + orCache.local;
+}
+export function addOpenrouterSpend(usd) { orCache.local += usd || 0; }
+export async function openrouterAllowed(estUsd = 0.01) { return (await openrouterSpendToday()) + estUsd <= OR_CAP; }

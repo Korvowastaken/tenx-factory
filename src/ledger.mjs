@@ -25,7 +25,7 @@ export async function stage(meta, fn) {
   try {
     const r = (await fn()) || {};
     ledger({ ...meta, model: r.model ?? meta.model, tokens: r.usage, cost_usd: r.cost_usd ?? meta.cost_usd, duration_ms: Date.now() - t0,
-      outcome: r.outcome || 'ok', commit: r.commit, issue: r.issue ?? meta.issue, note: r.note });
+      outcome: r.outcome || 'ok', commit: r.commit, issue: r.issue ?? meta.issue, note: r.note ?? meta.note });
     return r;
   } catch (e) {
     ledger({ ...meta, duration_ms: Date.now() - t0, outcome: 'error', note: String(e?.message || e).slice(0, 300) });

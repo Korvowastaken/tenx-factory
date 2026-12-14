@@ -52,7 +52,7 @@ export async function callModel(opts) {
       : await openaiCall(gw.openaiBaseUrl, gw.apiKey, gatewayModel(gw, kind), opts, 'gateway');
   } else if (opts.model.includes('/')) {
     if (!config.models.openrouterKey) throw new ModelUnavailable('no OpenRouter key');
-    if (!openrouterAllowed(0.02)) throw new ModelUnavailable('OpenRouter daily cap reached');
+    if (!(await openrouterAllowed(0.02))) throw new ModelUnavailable('OpenRouter daily cap reached');
     r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, opts.model, opts, 'openrouter');
     addOpenrouterSpend(r.cost_usd || 0);
   } else {

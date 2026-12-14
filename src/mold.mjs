@@ -41,6 +41,7 @@ Rules:
 - Put every number in parameters (windows, limits, fees, percentages, caps, dates), so a later change can be a parameter change. In rule text, refer to a parameter as {parameter_name}; never repeat its number in the text.
 - Rule ids: use the client's ids (e.g. R1) if they have them, else R1, R2, ... in a sensible order.
 - Money tools: set money_field to the argument that carries the amount for every tool that pays, refunds or credits.
+- Delivery kinds: Factory contract v1 names them exactly: "ticket.created" (a customer message; payload carries the ticket or its id), "approval.decided" (a person decided an approval the app requested; carries event_id; can arrive twice), "schedule.<name>" (a scheduled job is due). Use these exact names plus any other kind the people or brief name, and describe each payload as far as known.
 - Write a decision for every design choice (e.g. how a duplicate event is detected, what happens on a 5xx, how customer text is treated), with its reason.`;
 
 export async function writeMold({ order, product, disc, priorMold = null, version, gateway }) {

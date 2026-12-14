@@ -2,7 +2,7 @@
 
 Judgement calls made while Robel was away. Each was put to a separate reviewer, Codex `gpt-6.2-sol` at medium reasoning effort, with no history beyond the brief and the files named. Its choice was followed. Where I adapted a choice, the adaptation and its reason are written below it.
 
-## D1. Plan review (Mon 2026-12-14 ~19:40 UTC)
+## D1. Plan review (Mon 2026-12-14 ~19:25 UTC)
 
 Sol reviewed PLAN.md against the brief's four rubrics and gates.
 
@@ -30,11 +30,11 @@ Sol reviewed PLAN.md against the brief's four rubrics and gates.
 - The examiner is an API call made inside the harness process (D3), so it leaves no session files a builder could read.
 - In the sandbox image there is no subscription login (models come through `SIMHOURS_MODEL_*`), so builders run there as a separate `builder` user.
 
-## D2. OpenRouter key (Mon 2026-12-14 ~20:00 UTC)
+## D2. OpenRouter key (Mon 2026-12-14 ~19:30 UTC)
 
 Robel pasted the Week 1 OpenRouter key; it is stored in `~/.secrets/openrouter.env`, mode 600, outside the repo. The key has a $10 limit. It is used for cheap reader and discovery calls on the VPS only, and never goes into the image.
 
-## D3. Builder and examiner models without a Claude Code login (Mon 2026-12-14 ~20:50 UTC)
+## D3. Builder and examiner models without a Claude Code login (Mon 2026-12-14 ~19:40 UTC)
 
 **New fact.** The Claude Code CLI is not logged in on the VPS (`claude -p` answers "Not logged in"). Codex CLI is logged in.
 
@@ -48,4 +48,31 @@ Robel pasted the Week 1 OpenRouter key; it is stored in `~/.secrets/openrouter.e
 
 **Reader model when the order has no gateway: `google/gemini-2.5-flash-lite`.** One bounded, schema-checked extraction call. If the result is still ambiguous, ask the customer.
 
-**Usage limits Robel set at 20:45 UTC:** OpenRouter at most $3 a day; Claude subscription at most 90% of its limit; Codex at most 64%. Builders therefore run at low or medium reasoning effort, one at a time.
+**Usage limits Robel set at about 19:40 UTC:** OpenRouter at most $3 a day; Claude subscription at most 90% of its limit; Codex at most 64%. Builders therefore run at low or medium reasoning effort, one at a time.
+
+## D4. What the gate does when every attempt is blocked (Mon 2026-12-14 ~19:55 UTC)
+
+**Options:**
+- (a) Strict: the order fails.
+- (b) Release the best candidate when it is at 90% or more with no money check failing.
+- (c) Release, but send the failing rules' cases to a person.
+- (d) Something else.
+
+**Sol: (a), keep the gate strict.** The brief requires the holdouts to pass before release. A 90% threshold weighs a wording slip the same as a broken approval rule. A kit-level hand-off could also miss affected cases, because the gate knows which rules failed but not which live deliveries those rules touch.
+
+**Sol's way to improve the odds within four attempts:**
+- Make uncovered rules explicit in the feedback.
+- When the examiner retracts an invalid check, replace it so coverage holds.
+- Rerun the full gate before release.
+
+On a change order, the current version keeps serving until its replacement passes. This is implemented in `src/build.mjs` (`gateLoop`, `appeal`): after a retraction, rules left without a check get new checks from the examiner before the gate runs again.
+
+## D5. Contract-check orders (Mon 2026-12-14 ~19:55 UTC)
+
+**Options:**
+- (a) The full pipeline for every order.
+- (b) Detect contract checks and run a stub.
+- (c) An operator switch.
+- (d) Something else.
+
+**Sol: (d).** Run the official contract check against the normal asynchronous order flow first, to see whether it needs a live release within five minutes. While the product is still building, `deliver` answers `rejected` with the reason, which is truthful. `deferred` is kept for work actually accepted for later. Repeat testing uses the local simulator (`sim/`), not Sim Hours. Each official contract check therefore starts a real build. Before running more than one, check Codex usage (`src/builder.mjs` stops builders at 62% weekly).
