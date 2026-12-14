@@ -55,9 +55,11 @@ function holdoutFile(productId, moldVersion) { return path.join(config.holdoutDi
 
 /** Run a command as the examiner user (VPS: sudo -u; sandbox: setpriv). */
 export function asExaminer(cmd, args, { input = null, timeoutMs = 300000 } = {}) {
+  // sudo resets the environment, so the reader URL is passed through `env` explicitly (without it the app under test has no reader).
+  const harnessUrl = `HARNESS_URL=http://127.0.0.1:${config.internalPort}`;
   const [c, a] = config.sandbox
-    ? ['setpriv', [`--reuid=${EXAMINER_USER}`, `--regid=${EXAMINER_USER}`, '--init-groups', '--', cmd, ...args]]
-    : ['sudo', ['-n', '-u', EXAMINER_USER, '--', cmd, ...args]];
+    ? ['setpriv', [`--reuid=${EXAMINER_USER}`, `--regid=${EXAMINER_USER}`, '--init-groups', '--', 'env', harnessUrl, cmd, ...args]]
+    : ['sudo', ['-n', '-u', EXAMINER_USER, '--', 'env', harnessUrl, cmd, ...args]];
   return new Promise((resolve, reject) => {
     const ch = spawn(c, a, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HARNESS_URL: `http://127.0.0.1:${config.internalPort}` } });
     let out = '', err = '';
