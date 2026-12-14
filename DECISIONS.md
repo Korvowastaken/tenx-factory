@@ -76,3 +76,14 @@ On a change order, the current version keeps serving until its replacement passe
 - (d) Something else.
 
 **Sol: (d).** Run the official contract check against the normal asynchronous order flow first, to see whether it needs a live release within five minutes. While the product is still building, `deliver` answers `rejected` with the reason, which is truthful. `deferred` is kept for work actually accepted for later. Repeat testing uses the local simulator (`sim/`), not Sim Hours. Each official contract check therefore starts a real build. Before running more than one, check Codex usage (`src/builder.mjs` stops builders at 62% weekly).
+
+## D6. What the builder may see of a failed check (Mon 2026-12-14 ~21:45 UTC)
+
+**Situation.** In a local run the builder was stuck at 16 of 48 checks for 3 attempts. It could not reproduce a failure. The customer wrote "the lantern" and the order line was "Camp lantern", but the builder saw only the rule hint and its own actions.
+
+**Options:**
+- (a) Keep feedback as it was.
+- (b) Show the failed checks' inputs (delivery and fixture data) but never their expectations, log each disclosure, and require fresh checks for the same rules before release.
+- (c) Show the inputs and the expected outcomes.
+
+**Sol: (b).** The inputs let the builder reproduce the failure and work out the correct behaviour from the mold, while the assertions stay private. Each disclosed check id is logged (`gates/<product>.disclosed.jsonl`), so graders can see which cases left the holdout set. This revises D1's fixture policy and keeps D4's strict gate. The final candidate must pass the full private suite, including fresh examiner-written cases for the same rules as the disclosed checks. Implemented in `src/gate.mjs` (feedback) and `src/build.mjs` (`gateLoop`: fresh checks before release).

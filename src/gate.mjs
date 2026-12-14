@@ -25,10 +25,18 @@ export async function gate({ product, version, appDir, mold, checksDoc, moldVers
   appendJsonl(`gates/${safeName(product.product_id)}.jsonl`, record);
   log('gate.verdict', { product: product.product_id, version, verdict: record.verdict, passed: res.passed, total: res.total, missing });
   // What the builder may see: which behaviours failed, in rule terms, and what its own app did. No expected values, no fixtures.
+  // D6: the builder also gets the failed checks' INPUTS (deliveries and read fixtures), never their expectations.
+  // Each disclosed check is logged and must be backed by fresh, undisclosed checks before release.
   const feedback = res.results.filter(r => !r.pass).map(r => {
     const c = checksDoc.checks.find(x => x.id === r.id) || {};
-    return { check: r.id, rules: r.rules, required_behaviour: c.builder_hint || c.title, what_the_app_did: r.first_failure?.observed, statuses: r.first_failure?.statuses };
+    const fixtures = Object.fromEntries(Object.entries(c.world || {}).map(([tool, fxs]) => [tool, (fxs || []).map(f => ({ when: f.when, ...(f.result ? { result: f.result } : {}), ...(f.error ? { error: f.error, fail_times: f.fail_times } : {}) }))]));
+    return { check: r.id, rules: r.rules, required_behaviour: c.builder_hint || c.title,
+      inputs: { deliveries: (c.steps || []).map(s => s.delivery), world_data: fixtures },
+      what_the_app_did: r.first_failure?.observed, statuses: r.first_failure?.statuses };
   });
+  const disclosed = feedback.map(f => f.check);
+  for (const c of checksDoc.checks) if (disclosed.includes(c.id)) c.disclosed = true;
+  if (disclosed.length) appendJsonl(`gates/${safeName(product.product_id)}.disclosed.jsonl`, { ts: new Date().toISOString(), run_id: order.run_id, version, disclosed });
   return { pass, record, feedback, raw: res, appCopy, checksFile };
 }
 

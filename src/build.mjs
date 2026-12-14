@@ -159,7 +159,24 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
     setState(order, 'testing', 'evaluate', `gate on ${version} (${sha.slice(0, 7)})`);
     const g = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'evaluate', harness: 'deterministic', model: null, issue },
       async () => { const x = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order }); return { ...x, outcome: x.pass ? 'release' : 'block', commit: sha, note: `${x.record.passed}/${x.record.total} checks` }; });
-    if (g.pass) return { version, sha, gate: g.record };
+    if (g.pass) {
+      // D6: checks disclosed to the builder no longer count as holdouts; fresh ones for the same rules must pass too.
+      const open = checksDoc.checks.filter(c => c.disclosed && !c.replaced && !c.retracted);
+      if (!open.length) return { version, sha, gate: g.record };
+      const rules = [...new Set(open.flatMap(c => c.rules || []))];
+      setState(order, 'testing', 'examine', `fresh holdouts for ${rules.length} rules whose checks the builder saw`);
+      const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
+      let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
+      const fresh = await examine({ order, product, mold, toolSchemas, samples, missingRules: rules, gateway: gatewayOf(order),
+        avoid: open.map(c => ({ id: c.id, title: c.title })) }).catch(e => { log('examine.fresh_error', { error: String(e) }); return { checks: [] }; });
+      const v = validateFixtures(fresh.checks || [], samples);
+      for (const c of open) c.replaced = true;
+      checksDoc.checks.push(...v.kept.map(c => ({ ...c, id: `F-${c.id}`, fresh_for: open.map(o => o.id) })));
+      await saveChecks(product.product_id, mold.mold_version, checksDoc);
+      const g2 = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
+      if (g2.pass) return { version, sha, gate: g2.record };
+      g.feedback = g2.feedback; g.record = g2.record;
+    }
     if (attempt === 2) {
       const failing = g.feedback.map(f => ({ id: f.check, ...checksDoc.checks.find(c => c.id === f.check), app_did: f.what_the_app_did }));
       const n = await appeal({ order, product, mold, checksDoc, failing }).catch(e => { log('appeal.error', { error: String(e) }); return 0; });

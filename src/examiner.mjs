@@ -82,7 +82,7 @@ const CROSS_CUTTING = 'approval exactly at the limit (no approval) and just abov
  * Write checks for a mold. The rules are split into groups of about four and examined in parallel calls
  * (one huge call ran past its output limit on 2026-12-14), plus one call for cross-cutting behaviour.
  */
-export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway }) {
+export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway, avoid = null }) {
   const routing = loadRouting();
   const route = { ...routing.stages.examine, ...(config.sandbox ? routing.sandbox_overrides.examine : {}) };
   // Local simulator runs set TENX_EXAMINER_MODEL to a cheaper model to stay inside the owner's $3/day OpenRouter cap.
@@ -109,6 +109,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
           g.cross
             ? `Write 5-7 checks for these cross-cutting behaviours: ${CROSS_CUTTING}. List in "rules" every mold rule each check depends on.`
             : `Write 1-3 checks for EACH of these rules, and only these: ${g.rules.join(', ')}. Cover the boundary of each number (e.g. the last day inside a window and the first day outside).`,
+          avoid?.length ? `These scenarios were already shown to the builder; write DIFFERENT scenarios (other items, amounts, dates and wording): ${JSON.stringify(avoid).slice(0, 4000)}` : '',
           priorFor?.length ? `Existing checks from the previous mold version for these rules (keep those still valid under the new mold, fix those whose expectations changed; set "changed_from" on edited ones):\n${JSON.stringify(priorFor).slice(0, 20000)}` : '',
           'Answer with ONE JSON object and nothing else: {"mutating_tools": [...names of tools that change something...], "checks": [...]}. Be concise.',
         ].filter(Boolean).join('\n\n'),
