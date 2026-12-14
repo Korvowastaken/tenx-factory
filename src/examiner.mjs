@@ -43,7 +43,7 @@ export const CHECK_DSL = `A check is a black-box scenario run against the app wi
   }
 }
 Notes:
-- Mutating tools (they take idempotency_key) need no fixtures: by default they succeed and are recorded; approval-request tools return {"approval_id": "AP-<n>"}.
+- Never put idempotency_key in expected args (the runtime sets it). Mutating tools (they take idempotency_key) need no fixtures: by default they succeed and are recorded; approval-request tools return {"approval_id": "AP-<n>"}.
 - Numbers compare to the cent. Strings compare case-insensitively; use {"$contains": [..]} for text such as replies.
 - Read tools with no fixture answer "not found", and a careful app then hands the case to a person. So every check MUST give fixtures for EVERY read the mold's flow needs for that scenario (e.g. the ticket, the order, the customer's return history, stock), with realistic values that do not trigger other rules by accident (e.g. a history with few returns unless the check is about repeat returns).
 - Use the virtual_now in the delivery to make date rules exact (day 0 = the delivery date).
@@ -138,9 +138,16 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
  * (shares under half of the sample's top-level fields) is dropped, so it cannot block or pass a release on an
  * invented shape. Returns { kept, dropped }.
  */
+/** The real result in a sample, unwrapping the practice proxy's {"result": ...} envelope. */
+export function sampleResult(samples, tool) {
+  let r = samples?.[tool]?.find(x => x.result && !x.result.error && !x.error)?.result;
+  if (r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).length === 1 && 'result' in r) r = r.result;
+  return r && typeof r === 'object' && r.error ? null : r ?? null;
+}
+
 export function validateFixtures(checks, samples) {
   const shapeOf = tool => {
-    const r = samples?.[tool]?.find(x => x.result && !x.result.error)?.result;
+    const r = sampleResult(samples, tool);
     return r && typeof r === 'object' && !Array.isArray(r) ? Object.keys(r) : null;
   };
   const kept = [], dropped = [];

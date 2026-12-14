@@ -59,7 +59,8 @@ export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = n
     if (fx && 'result' in fx) return structuredClone(fx.result);
     // A search/list tool with no fixture: the real service would answer "no results", so answer with the
     // practice sample's shape and every list emptied.
-    const sample = samples?.[tool]?.find(x => x.result && !x.result.error)?.result;
+    let sample = samples?.[tool]?.find(x => x.result && !x.result.error && !x.error)?.result;
+    if (sample && typeof sample === 'object' && Object.keys(sample).length === 1 && 'result' in sample) sample = sample.result;
     if (sample && /find|search|list|returns|history/i.test(tool)) return emptied(structuredClone(sample));
     throw new FakeWorldError(tool, 'not found (no fixture)', false);
   }

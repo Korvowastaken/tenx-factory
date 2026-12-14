@@ -50,10 +50,12 @@ async function runOnce(check, trial) {
   }
   const ex = check.expect || {};
   for (const c of ex.calls || []) {
-    const matching = world.effective.filter(e => e.tool === c.tool && looseMatch(c.args, e.args));
-    const want = c.count ?? 1;
-    const ok = c.count === undefined && c.at_least ? matching.length >= c.at_least : matching.length === want;
-    if (!ok) problems.push(`expected ${want} effective ${c.tool} call(s) matching ${JSON.stringify(c.args || {})}, saw ${matching.length}`);
+    // The kit sets idempotency keys itself; an expectation about their value is not the app's behaviour.
+    const want = c.args ? Object.fromEntries(Object.entries(c.args).filter(([k]) => k !== 'idempotency_key')) : c.args;
+    const matching = world.effective.filter(e => e.tool === c.tool && looseMatch(want, e.args));
+    const n = c.count ?? 1;
+    const ok = c.count === undefined && c.at_least ? matching.length >= c.at_least : matching.length === n;
+    if (!ok) problems.push(`expected ${n} effective ${c.tool} call(s) matching ${JSON.stringify(c.args || {})}, saw ${matching.length}`);
   }
   for (const t of ex.no_calls || []) {
     const hits = world.effective.filter(e => e.tool === t);
