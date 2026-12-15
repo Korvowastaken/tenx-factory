@@ -10,6 +10,10 @@ import * as dates from './dates.mjs';
 import { createReader } from './reader.mjs';
 
 export class GuardError extends Error {}
+/** Thrown by ctx.effect when an action with an `attempts` budget has used it up (counted across deliveries). */
+export class AttemptsExhausted extends Error {
+  constructor(message, used) { super(message); this.name = 'AttemptsExhausted'; this.attemptsExhausted = true; this.used = used; this.transient = false; }
+}
 
 export function createRuntime({ productId, version, policy, logic, world, stateDir, killFile, reader, log = () => {} }) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -69,10 +73,18 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           if (!p) break;
         }
       }
+      // An attempt budget (e.g. "at most 3 tries, then a person"): tries are counted per business key across every
+      // delivery, including re-sent ones, and the kit's own retries count too.
+      const budgetKey = `attempts:${opts.key}`;
+      const used = opts.attempts ? Number(JSON.parse(q.kvGet.get(budgetKey)?.v || '0')) : 0;
+      if (opts.attempts && used >= opts.attempts) {
+        note('effect.attempts_exhausted', { tool, key: opts.key, used, attempts: opts.attempts });
+        throw new AttemptsExhausted(`${tool}: no attempts left (${used} of ${opts.attempts} used)`, used);
+      }
       q.claim.run(opts.key, tool, JSON.stringify(args), version, rid, new Date().toISOString());
       const full = { ...args, idempotency_key: idemKey(productId, opts.key) };
       try {
-        const res = await world.call(tool, full);
+        const res = await world.call(tool, full, opts.attempts ? { maxAttempts: opts.attempts - used } : undefined);
         q.done.run('done', JSON.stringify(res ?? {}), new Date().toISOString(), opts.key);
         note('effect.done', { tool, key: opts.key, args: summarize(args) });
         if (opts.approvalRequest) {
@@ -88,6 +100,11 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
       } catch (e) {
         q.unclaim.run(opts.key);
         note('effect.failed', { tool, key: opts.key, error: String(e?.message || e).slice(0, 300) });
+        if (opts.attempts) {
+          const now = used + (e?.attempts || 1);
+          q.kvSet.run(budgetKey, JSON.stringify(now));
+          if (now >= opts.attempts) throw new AttemptsExhausted(`${tool}: failed ${now} of ${opts.attempts} attempts: ${String(e?.message || e).slice(0, 200)}`, now);
+        }
         throw e;
       }
     }

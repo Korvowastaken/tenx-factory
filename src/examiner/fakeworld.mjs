@@ -37,10 +37,11 @@ export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = n
 
   // The deployed app reaches the world through kit/world.mjs, which retries transient errors. This fake replaces
   // that client, so it applies the same retry itself (up to 4 attempts) and records every attempt in `calls`.
-  async function call(tool, args = {}) {
+  async function call(tool, args = {}, { maxAttempts = 4 } = {}) {
+    const max = Math.min(4, maxAttempts);
     for (let attempt = 1; ; attempt++) {
       try { return await callOnce(tool, args); }
-      catch (e) { if (!(e instanceof FakeWorldError) || !e.transient || attempt >= 4) throw e; }
+      catch (e) { if (!(e instanceof FakeWorldError) || !e.transient || attempt >= max) { e.attempts = attempt; throw e; } }
     }
   }
 

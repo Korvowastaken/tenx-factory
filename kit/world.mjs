@@ -31,7 +31,8 @@ export function createWorld({ url, token, log = () => {}, maxWaitMs = 45000 }) {
     client = c;
     return c;
   }
-  async function call(tool, args = {}, { retry = true } = {}) {
+  // maxAttempts caps the tries of this one call (ctx.effect's `attempts` option); the error says how many were made.
+  async function call(tool, args = {}, { retry = true, maxAttempts = Infinity } = {}) {
     const start = Date.now();
     let delay = 500;
     for (let i = 0; ; i++) {
@@ -44,7 +45,11 @@ export function createWorld({ url, token, log = () => {}, maxWaitMs = 45000 }) {
         const transient = isWorld ? e.transient : true; // transport failures are retried
         if (!isWorld) client = null;
         log('world.error', { tool, attempt: i + 1, transient, error: String(e?.message || e).slice(0, 300) });
-        if (!retry || !transient || Date.now() - start + delay > maxWaitMs) throw isWorld ? e : new WorldError(tool, String(e?.message || e), transient);
+        if (!retry || !transient || i + 1 >= maxAttempts || Date.now() - start + delay > maxWaitMs) {
+          const err = isWorld ? e : new WorldError(tool, String(e?.message || e), transient);
+          err.attempts = i + 1;
+          throw err;
+        }
         await new Promise(r => setTimeout(r, delay));
         delay = Math.min(delay * 2, 8000);
       }
