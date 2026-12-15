@@ -50,7 +50,9 @@ export function codexUsage() {
 }
 // Owner's cap: Codex usage must stay under 64% (applied to the five-hour and weekly windows). Builds stop at 62% to leave room for the run in progress.
 const CODEX_WEEKLY_CAP = Number(process.env.TENX_CODEX_WEEKLY_CAP || 62);
-const CODEX_5H_CAP = Number(process.env.TENX_CODEX_5H_CAP || 62);
+// A builder attempt has used 5-10 points of the five-hour window, and the check happens only at the start,
+// so a new Codex call starts only with at least 10 points of room under the owner's 64%.
+const CODEX_5H_CAP = Number(process.env.TENX_CODEX_5H_CAP || 54);
 
 /** Throws when Codex usage (five-hour or weekly window) is at the owner's cap. Not applied in the sandbox (gateway models). */
 export function assertCodexCaps() {
