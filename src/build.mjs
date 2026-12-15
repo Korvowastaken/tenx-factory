@@ -129,18 +129,23 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
 async function appeal({ order, product, mold, checksDoc, failing }) {
   const r = route('examine');
   const { callModel } = await import('./llm.mjs');
-  const res = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: r.harness, model: r.model, note: `appeal ${failing.map(f => f.id).join(',')}` },
-    async () => {
-      const out = await callModel({
-        // 4000 cut DeepSeek's verdict list off mid-JSON (practice-1, 2026-12-15); its examine replies run to 16k.
-        model: r.model, gateway: gatewayOf(order), maxTokens: 16000,
-        schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
-        system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold, OR its fixtures leave out data the mold says the app must read (then the app is right to hand off, and the check must be retracted so it can be rewritten).',
-        user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nFailed checks, with what the app did:\n${JSON.stringify(failing).slice(0, 20000)}`,
+  // Small batches with short reasons: one call for all failing checks ran past DeepSeek's reply limit twice
+  // (4000, then 16000 tokens; practice-1 and practice-5, 2026-12-15) and no verdict could be read.
+  const verdicts = [];
+  for (let i = 0; i < failing.length; i += 4) {
+    const batch = failing.slice(i, i + 4);
+    const res = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: r.harness, model: r.model, note: `appeal ${batch.map(f => f.id).join(',')}` },
+      async () => {
+        const out = await callModel({
+          model: r.model, gateway: gatewayOf(order), maxTokens: 6000,
+          schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
+          system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold, OR its fixtures leave out data the mold says the app must read (then the app is right to hand off, and the check must be retracted so it can be rewritten). Also retract a check that contradicts itself, e.g. it says no money may move but expects a completed refund, or it fixes an exact count of notes or messages the mold does not fix. Give each reason in at most 25 words. Answer with the JSON object only.',
+          user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nFailed checks, with what the app did and why each failed:\n${JSON.stringify(batch).slice(0, 12000)}`,
+        });
+        return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
       });
-      return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
-    });
-  const verdicts = res.json?.verdicts || [];
+    verdicts.push(...(res.json?.verdicts || []));
+  }
   let retracted = 0;
   for (const v of verdicts) {
     const c = checksDoc.checks.find(x => x.id === v.id);
@@ -213,8 +218,11 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       if (g2.pass) return { version, sha, gate: g2.record };
       g.feedback = g2.feedback; g.record = g2.record;
     }
-    if (attempt === 2) {
-      const failing = g.feedback.map(f => ({ id: f.check, ...checksDoc.checks.find(c => c.id === f.check), app_did: f.what_the_app_did }));
+    // Appeal after the first fix round and again before the last verdict, so checks found wrong late still get a review.
+    if (attempt === 2 || (attempt === maxAttempts && attempt > 2)) {
+      // why_it_failed comes from the gate record (it holds expectations, so it is never shown to the builder).
+      const failing = g.feedback.map(f => ({ id: f.check, ...checksDoc.checks.find(c => c.id === f.check), app_did: f.what_the_app_did,
+        why_it_failed: (g.record.results.find(x => x.id === f.check) || {}).problems }));
       const n = await appeal({ order, product, mold, checksDoc, failing }).catch(e => { log('appeal.error', { error: String(e) }); return 0; });
       if (n) {
         // D4: a retracted check must not leave a rule without a check; the examiner replaces it first.
