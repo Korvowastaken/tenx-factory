@@ -36,7 +36,7 @@ const MOLD_SCHEMA = {
 
 const SYSTEM = `You write the mold for a software product: the exact, versioned specification an app is generated from.
 Rules:
-- Use ONLY what the request, the brief and the people's answers say. Cite the source of each rule and parameter as "Q<n> <persona_id>" or "request" or "brief".
+- Use ONLY what the request, the brief, the written policy pages and the people's answers say. Cite the source of each rule and parameter as "Q<n> <persona_id>", "request", "brief" or "policy <page>". When a person's answer and a written page disagree, follow the more recent or more specific statement, cite both, and record the choice in decisions.
 - Where nobody said, choose a safe default, set default: true and give the reason. Safe means: no money moves when unsure; unclear cases go to a person or to the customer.
 - Put every number in parameters (windows, limits, fees, percentages, caps, dates), so a later change can be a parameter change. In rule text, refer to a parameter as {parameter_name}; never repeat its number in the text.
 - Rule ids: use the client's ids (e.g. R1) if they have them, else R1, R2, ... in a sensible order.
@@ -56,6 +56,7 @@ export async function writeMold({ order, product, disc, priorMold = null, versio
           `Client: ${order.client_name}. Order ${order.order_id} (${order.kind}).`,
           `Request:\n${order.request_text}`,
           disc.brief ? `Brief:\n${JSON.stringify(disc.brief).slice(0, 8000)}` : '',
+          disc.docText ? `Written policy pages:\n${disc.docText}` : '',
           priorMold ? `Current mold (the product is live; write the NEW full mold with the change applied; keep every rule that the change does not touch, word for word):\n${priorMold}` : '',
           `People: ${JSON.stringify(disc.people).slice(0, 2000)}`,
           `World tools (name, description, inputs):\n${disc.tools.map(t => `- ${t.name}: ${(t.description || '').slice(0, 160)} ${JSON.stringify(Object.keys(t.inputSchema?.properties || {}))}`).join('\n').slice(0, 6000)}`,

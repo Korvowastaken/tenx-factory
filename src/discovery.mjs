@@ -8,6 +8,7 @@ import { appendJsonl, recordPath, safeName } from './records.mjs';
 import { loadRouting } from './describe.mjs';
 import { config } from './config.mjs';
 import { log } from './log.mjs';
+import { readDocuments, documentsText } from './documents.mjs';
 
 // What a delivery app usually needs that a request rarely says. The question planner walks this list.
 const CHECKLIST = `
@@ -43,11 +44,16 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
   let brief = null;
   const briefTool = tools.find(t => /brief/i.test(t.name));
   if (briefTool) brief = await fw.call(briefTool.name, {}).catch(() => null);
+  // The written policy (policy pages etc.): a source of rules next to the people, and a source of questions
+  // where it is unclear, out of date or disagrees with what someone says.
+  const documents = await readDocuments(fw, tools).catch(e => { log('documents.error', { error: String(e) }); return []; });
+  const docText = documentsText(documents);
 
   const convRel = `conversations/${safeName(product.product_id)}/${safeName(order.order_id)}.jsonl`;
   const qa = [];
   const people = view.people || view.personas || view.persons || [];
-  appendJsonl(convRel, { ts: new Date().toISOString(), type: 'context', order_id: order.order_id, run_id: order.run_id, kind, request_text: order.request_text, people, brief });
+  appendJsonl(convRel, { ts: new Date().toISOString(), type: 'context', order_id: order.order_id, run_id: order.run_id, kind, request_text: order.request_text, people, brief,
+    documents: documents.map(d => ({ tool: d.tool, args: d.args })) });
 
   for (let round = 1; round <= 5 && qa.length < maxQuestions; round++) {
     const left = maxQuestions - qa.length;
@@ -60,6 +66,7 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
             `Order kind: ${kind}. Client: ${order.client_name}.`,
             `Request:\n${order.request_text}`,
             brief ? `Brief from the world:\n${JSON.stringify(brief).slice(0, 6000)}` : '',
+            docText ? `The client's written policy pages (read from their systems). Treat them as one source, not the whole truth: ask the people about anything they leave open, anything that looks out of date, and any unwritten exceptions to them:\n${docText.slice(0, 12000)}` : '',
             priorMold ? `The product already exists; current mold (YAML):\n${priorMold.slice(0, 8000)}\nFocus only on what the change needs clarified.` : '',
             `People you can ask (persona_id, role, what to ask them about):\n${JSON.stringify(people).slice(0, 3000)}`,
             `Systems (tools) in the world:\n${toolList.slice(0, 4000)}`,
@@ -86,7 +93,7 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
     if (p.done) break;
   }
   writeConversationMarkdown(convRel, order, kind, qa);
-  return { qa, view, tools, brief, people, convRel };
+  return { qa, view, tools, brief, people, convRel, documents, docText };
 }
 
 function writeConversationMarkdown(convRel, order, kind, qa) {

@@ -29,7 +29,7 @@ function harvest(value, found, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 4) return;
   if (Array.isArray(value)) { for (const v of value.slice(0, 3)) harvest(v, found, depth + 1); return; }
   for (const [k, v] of Object.entries(value)) {
-    if ((typeof v === 'string' || typeof v === 'number') && /(_id|_number|^email$|^id$)/i.test(k) && found[k] === undefined) found[k] = v;
+    if ((typeof v === 'string' || typeof v === 'number') && /(_id|_number|^email$|^id$|^slug$)/i.test(k) && found[k] === undefined) found[k] = v;
     else if (typeof v === 'object') harvest(v, found, depth + 1);
   }
 }
