@@ -25,12 +25,14 @@ function placeholder(name, schema = {}, found = {}) {
 }
 
 /** Remember id-like values from a result so later get_* calls can use real ones. */
-function harvest(value, found, depth = 0) {
+// A value the probe itself sent (a tool echoing its arguments back) is no sign of client data: practice-7 took the
+// echoed placeholder email as data and started the exploring agent on an empty practice copy.
+function harvest(value, found, depth = 0, sent = new Set()) {
   if (!value || typeof value !== 'object' || depth > 4) return;
-  if (Array.isArray(value)) { for (const v of value.slice(0, 3)) harvest(v, found, depth + 1); return; }
+  if (Array.isArray(value)) { for (const v of value.slice(0, 3)) harvest(v, found, depth + 1, sent); return; }
   for (const [k, v] of Object.entries(value)) {
-    if ((typeof v === 'string' || typeof v === 'number') && /(_id|_number|^email$|^id$|^slug$)/i.test(k) && found[k] === undefined) found[k] = v;
-    else if (typeof v === 'object') harvest(v, found, depth + 1);
+    if ((typeof v === 'string' || typeof v === 'number') && /(_id|_number|^email$|^id$|^slug$)/i.test(k) && found[k] === undefined && !sent.has(v)) found[k] = v;
+    else if (typeof v === 'object') harvest(v, found, depth + 1, sent);
   }
 }
 
@@ -59,7 +61,7 @@ export async function probeWorld({ fw, tools, dir }) {
   const found = {};
   const samples = {};
   const call = async (t, args) => {
-    try { const result = await fw.call(t.name, args); if (!META.has(t.name)) harvest(result, found); return { args, result }; }
+    try { const result = await fw.call(t.name, args); if (!META.has(t.name)) harvest(result, found, 0, new Set(Object.values(args))); return { args, result }; }
     catch (e) { return { args, error: String(e?.message || e).slice(0, 300) }; }
   };
   for (const t of reads) {
