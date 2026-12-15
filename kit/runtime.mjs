@@ -68,8 +68,12 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
         note('effect.done', { tool, key: opts.key, args: summarize(args) });
         if (opts.approvalRequest) {
           const id = res?.approval_id ?? res?.id ?? res?.approval?.id;
+          // The approval covers what the person was actually shown: if the request's own amount field is lower than
+          // approvalRequest.amount, the lower one is recorded, so the money guard never pays more than was asked.
+          let cents = money.toCents(opts.approvalRequest.amount);
+          if (typeof args.amount === 'number') cents = Math.min(cents, money.toCents(args.amount));
           if (id) q.apIns.run(String(id), opts.approvalRequest.subject ?? null, opts.approvalRequest.operation ?? tool,
-            money.toCents(opts.approvalRequest.amount), opts.key, new Date().toISOString(), JSON.stringify(opts.approvalRequest.meta ?? {}));
+            cents, opts.key, new Date().toISOString(), JSON.stringify(opts.approvalRequest.meta ?? {}));
         }
         return res;
       } catch (e) {

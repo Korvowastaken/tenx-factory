@@ -83,8 +83,11 @@ export async function writeMold({ order, product, disc, priorMold = null, versio
 export function compilePolicy(mold) {
   const params = {};
   for (const p of mold.parameters || []) params[p.name] = p.value;
+  // A tool that only asks for an approval moves no money, so it is never guarded, even when the mold gives it a
+  // money_field. Guarding it (practice-3, 2026-12-15) made the builder cap the requested amount at the limit, so a
+  // person was asked to approve $250 for a $300 refund.
   const money_tools = {};
-  for (const s of mold.services || []) if (s.money_field) money_tools[s.tool] = s.money_field;
+  for (const s of mold.services || []) if (s.money_field && !/approv/i.test(s.tool)) money_tools[s.tool] = s.money_field;
   return {
     mold_version: mold.mold_version,
     parameters: params,
