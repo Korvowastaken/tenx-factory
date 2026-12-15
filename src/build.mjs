@@ -149,19 +149,31 @@ async function appeal({ order, product, mold, checksDoc, failing }) {
   return retracted;
 }
 
+/** Add checks to a checks document, renaming any id already in use (ids must stay unique: retraction and disclosure go by id). */
+function addChecks(checksDoc, more) {
+  const seen = new Set(checksDoc.checks.map(c => c.id));
+  for (const c of more) { let id = c.id; while (seen.has(id)) id += 'x'; seen.add(id); checksDoc.checks.push({ ...c, id }); }
+}
+
 /** Re-validate stored checks (validation rules can be newer than the checks); retract invalid ones and refill coverage. */
 async function revalidateChecks({ order, product, dir, mold, checksDoc }) {
   let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
+  // Older documents could hold duplicate ids; make them unique first.
+  const seen = new Set();
+  for (const c of checksDoc.checks) { while (seen.has(c.id)) c.id += 'x'; seen.add(c.id); }
+  // Checks retracted only for failing validation are judged again (the validator may have changed, or retracted the wrong one).
+  for (const c of checksDoc.checks) if (c.retracted && String(c.retract_reason || '').startsWith('invalid:')) { delete c.retracted; delete c.retract_reason; }
   const live = checksDoc.checks.filter(c => !c.retracted);
   const v = validateFixtures(live, samples);
-  if (!v.dropped.length) return;
-  for (const d of v.dropped) { const c = checksDoc.checks.find(x => x.id === d.id); c.retracted = true; c.retract_reason = `invalid: ${d.reason}`; }
+  if (!v.dropped.length) { await saveChecks(product.product_id, mold.mold_version, checksDoc); return; }
+  const keep = new Set(v.kept);
+  live.filter(c => !keep.has(c)).forEach((c, i) => { c.retracted = true; c.retract_reason = `invalid: ${v.dropped[i]?.reason}`; });
   appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, revalidated: true, dropped: v.dropped });
   const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted));
   if (missing.length) {
     const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
     const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
-    checksDoc.checks.push(...validateFixtures(more.checks || [], samples).kept);
+    addChecks(checksDoc, validateFixtures(more.checks || [], samples).kept);
   }
   await saveChecks(product.product_id, mold.mold_version, checksDoc);
 }
@@ -190,7 +202,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       const v = validateFixtures(fresh.checks || [], samples);
       if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
       for (const c of open) c.replaced = true;
-      checksDoc.checks.push(...v.kept.map(c => ({ ...c, id: `F-${c.id}`, fresh_for: open.map(o => o.id) })));
+      addChecks(checksDoc, v.kept.map(c => ({ ...c, id: `F-${c.id}`, fresh_for: open.map(o => o.id) })));
       await saveChecks(product.product_id, mold.mold_version, checksDoc);
       const g2 = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
       if (g2.pass) return { version, sha, gate: g2.record };
@@ -209,7 +221,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
           // Replacement checks go through the same fixture validation as the first set.
           const v = validateFixtures(more.checks || [], samples);
           if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
-          checksDoc.checks.push(...v.kept);
+          addChecks(checksDoc, v.kept);
           await saveChecks(product.product_id, mold.mold_version, checksDoc);
         }
         const again = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
