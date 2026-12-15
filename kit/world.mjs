@@ -5,7 +5,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 export class WorldError extends Error {
   constructor(tool, message, transient) { super(`${tool}: ${message}`); this.tool = tool; this.transient = transient; }
 }
-const TRANSIENT = /\b(5\d\d|unavailable|timeout|timed out|ECONNRESET|ECONNREFUSED|EAI_AGAIN|rate limit|429|temporar)/i;
+// A 5xx status must stand alone: "\b5\d\d" without a closing \b also matched record ids such as R-5001, so
+// "order R-5001 not found" was retried for 45 s (practice-2, 2026-12-15). "not found" is never transient.
+const TRANSIENT_RE = /\b(5\d\d|429)\b|unavailable|timeout|timed out|ECONNRESET|ECONNREFUSED|EAI_AGAIN|rate limit|temporar/i;
+const TRANSIENT = { test: s => !/not found|unknown|invalid/i.test(s) && TRANSIENT_RE.test(s) };
 
 export function parseResult(tool, r) {
   if (r?.structuredContent !== undefined && r.structuredContent !== null) {
