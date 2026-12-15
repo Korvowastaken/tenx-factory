@@ -70,7 +70,9 @@ export async function writeMold({ order, product, disc, priorMold = null, versio
     mold_version: version,
     product_id: product.product_id,
     client: order.client_name,
-    order_id: order.order_id,
+    // Named factory_order_id, not order_id: the examiner took a mold's "order_id" for the shop order a ticket names
+    // and wrote every check's ticket payload with it (practice-7, 6/28 on the first gate).
+    factory_order_id: order.order_id,
     run_id: order.run_id,
     written_at: new Date().toISOString(),
     conversation: disc.convRel,
