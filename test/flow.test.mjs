@@ -73,3 +73,27 @@ test('a denial pays nothing', async () => {
   await runApp({ policy, logic: app, world, deliveries: [ticket, decided('denied', 'E1')] });
   assert.equal(world.effects.filter(e => e.tool === 'pay').length, 0);
 });
+
+// A world that takes integer US cents (Sim Hours' Halden Trail world): the guard and the helpers convert.
+test('cents world: the guard reads 30000 as $300 and wants an approval; $250 exactly passes', async () => {
+  const centsPolicy = { parameters: {}, money_unit: 'cents', guard: { approval_limit: 250, money_tools: { pay: 'amount' } } };
+  const seen = [];
+  const centsApp = { handle: async (d, ctx) => {
+    seen.push(ctx.money.unit, ctx.money.toWorld(17200), ctx.money.fromWorld(17200));
+    try { await ctx.effect('pay', { amount: ctx.money.toWorld(d.payload.cents) }, { key: `pay:${d.payload.cents}` }); return { status: 'handled', summary: 'paid' }; }
+    catch (e) { return { status: 'deferred', summary: String(e.message) }; }
+  } };
+  const world = fakeWorld();
+  const { outputs } = await runApp({ policy: centsPolicy, logic: centsApp, world, deliveries: [{ kind: 'x', payload: { cents: 30000 } }, { kind: 'x', payload: { cents: 25000 } }] });
+  assert.deepEqual(seen.slice(0, 3), ['cents', 17200, 17200]);
+  assert.equal(outputs[0].status, 'deferred');            // $300 without approval is refused
+  assert.equal(outputs[1].status, 'handled');             // $250 exactly needs none
+  assert.equal(world.effects.find(e => e.tool === 'pay').args.amount, 25000);
+});
+
+test('a leading # is stripped from channel names', async () => {
+  const world = fakeWorld();
+  const chanApp = { handle: async (d, ctx) => { await ctx.effect('post', { channel: '#refund-approvals', text: 'hi' }, { key: 'post:1' }); return { status: 'handled', summary: 'ok' }; } };
+  await runApp({ policy, logic: chanApp, world, deliveries: [{ kind: 'x', payload: {} }] });
+  assert.equal(world.effects[0].args.channel, 'refund-approvals');
+});

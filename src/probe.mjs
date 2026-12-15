@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const SKIP = new Set(['ask_person', 'mark_build_complete', 'report_change_live', 'practice_reset']);
+// Tools about the run itself (ids of the run, order, people): their ids are no sign of client records.
+const META = new Set(['view', 'read_brief']);
 
 /** A placeholder value for one input property, from its name and JSON schema. */
 function placeholder(name, schema = {}, found = {}) {
@@ -57,7 +59,7 @@ export async function probeWorld({ fw, tools, dir }) {
   const found = {};
   const samples = {};
   const call = async (t, args) => {
-    try { const result = await fw.call(t.name, args); harvest(result, found); return { args, result }; }
+    try { const result = await fw.call(t.name, args); if (!META.has(t.name)) harvest(result, found); return { args, result }; }
     catch (e) { return { args, error: String(e?.message || e).slice(0, 300) }; }
   };
   for (const t of reads) {
@@ -95,5 +97,10 @@ export async function probeWorld({ fw, tools, dir }) {
     lines.push('');
   }
   fs.writeFileSync(path.join(dir, 'docs', 'world.md'), lines.join('\n'));
-  return { covered: answered, errors, total: services.length, practice_copy: practiceCopy, writes_probed: practiceCopy ? writes.length : 0, reset_error: resetError };
+  // The agent can only learn more when the copy holds data the probe could not follow: a list or find returned
+  // records (ids were harvested) and calls still failed. An empty practice copy teaches the agent nothing more
+  // (practice-6b: it spent 411k tokens to report the same "not found" answers).
+  const seenData = Object.keys(found).length > 0;
+  const needAgent = seenData && answered * 2 < services.length;
+  return { covered: answered, errors, total: services.length, practice_copy: practiceCopy, writes_probed: practiceCopy ? writes.length : 0, reset_error: resetError, seen_data: seenData, need_agent: needAgent };
 }

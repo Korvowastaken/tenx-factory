@@ -90,6 +90,10 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
   // Local simulator runs set TENX_EXAMINER_MODEL to a cheaper model to stay inside the owner's $3/day OpenRouter cap.
   if (process.env.TENX_EXAMINER_MODEL) route.model = process.env.TENX_EXAMINER_MODEL;
   const moldYaml = YAML.stringify(mold);
+  // Same detection as src/build.mjs moneyUnitOf: fixtures and expected amounts must use the world's unit.
+  const moneyUnit = process.env.TENX_MONEY_UNIT || (/\bcents\b/i.test(JSON.stringify(toolSchemas)) ? 'cents' : 'dollars');
+  let contractNotes = '';
+  try { contractNotes = fs.readFileSync(path.join(ROOT, 'kit', 'CONTRACT.md'), 'utf8'); } catch {}
   const ruleIds = (mold.rules || []).map(r => r.id);
   const target = missingRules || ruleIds;
   const groups = [];
@@ -107,6 +111,8 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
           `Mold (the specification):\n${moldYaml.slice(0, 40000)}`,
           `World tools and their input schemas:\n${JSON.stringify(toolSchemas).slice(0, 10000)}`,
           samples ? `Sample payloads from the practice copy (use these exact shapes in fixtures):\n${JSON.stringify(samples).slice(0, 8000)}` : '',
+          `Sim Hours facts the app must follow (use them in fixtures and expectations):\n${contractNotes.slice(0, 5000)}`,
+          `MONEY UNIT of this world: ${moneyUnit}. Every amount in fixtures (prices, paid, refunded) and in expected tool arguments must be in ${moneyUnit}${moneyUnit === 'cents' ? ' (integers: $172.00 is 17200)' : ''}. Mold parameters are in dollars unless the mold says otherwise.`,
           `Check format:\n${CHECK_DSL}`,
           g.cross
             ? `Write 5-7 checks for these cross-cutting behaviours: ${CROSS_CUTTING}. List in "rules" every mold rule each check depends on.`

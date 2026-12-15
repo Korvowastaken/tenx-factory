@@ -80,7 +80,7 @@ export async function writeMold({ order, product, disc, priorMold = null, versio
 }
 
 /** The parameters the app reads at runtime (app/policy.json), compiled from the mold. Deterministic. */
-export function compilePolicy(mold) {
+export function compilePolicy(mold, { moneyUnit = null } = {}) {
   const params = {};
   for (const p of mold.parameters || []) params[p.name] = p.value;
   // A tool that only asks for an approval moves no money, so it is never guarded, even when the mold gives it a
@@ -92,6 +92,8 @@ export function compilePolicy(mold) {
     mold_version: mold.mold_version,
     parameters: params,
     guard: { approval_limit: mold.approval?.limit ?? null, money_tools },
+    // The unit the world's money tools take and return: from the mold if it says, else detected from the tool docs.
+    money_unit: mold.money_unit === 'cents' || mold.money_unit === 'dollars' ? mold.money_unit : (moneyUnit || 'dollars'),
     approval: mold.approval || null,
     replies: mold.replies || null,
   };

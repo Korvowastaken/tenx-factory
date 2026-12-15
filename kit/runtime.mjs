@@ -18,6 +18,12 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
   const guard = policy.guard || {};
   const moneyTools = guard.money_tools || {};               // { tool: amountField }
   const limitCents = guard.approval_limit == null ? null : money.toCents(guard.approval_limit);
+  // The unit the world's money tools use (policy.money_unit: "cents" or "dollars"; Halden Trail's world uses US cents).
+  // Internally everything is integer cents; these convert at the world boundary.
+  const unit = policy.money_unit === 'cents' ? 'cents' : 'dollars';
+  const worldToCents = x => (unit === 'cents' ? Math.round(Number(x)) : money.toCents(x));
+  const centsToWorld = c => (unit === 'cents' ? Math.round(c) : money.fromCents(c));
+  const ctxMoney = { ...money, unit, toWorld: centsToWorld, fromWorld: worldToCents };
   const locks = new Map();
   const read = reader || createReader({ stateDir, q, productId, version });
 
@@ -37,9 +43,11 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
     async function effect(tool, args, opts = {}) {
       if (!opts.key) throw new Error(`effect ${tool} needs a stable business key`);
       if (killFile && fs.existsSync(killFile)) throw new GuardError('kill switch is on: no side effects');
+      // Sim Hours channel names have no "#" ("#refund-approvals" returns channel_unknown).
+      if (typeof args?.channel === 'string' && args.channel.startsWith('#')) args = { ...args, channel: args.channel.replace(/^#+/, '') };
       // Money guard: an amount above the approval limit needs a recorded approval for at least that amount.
       if (moneyTools[tool]) {
-        const amt = money.toCents(args[moneyTools[tool]]);
+        const amt = worldToCents(args[moneyTools[tool]]);
         if (!(amt > 0)) throw new GuardError(`${tool}: amount must be positive`);
         if (limitCents != null && amt > limitCents) {
           const ap = opts.approvalId ? q.apGet.get(opts.approvalId) : null;
@@ -72,7 +80,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           // The approval covers what the person was actually shown: if the request's own amount field is lower than
           // approvalRequest.amount, the lower one is recorded, so the money guard never pays more than was asked.
           let cents = money.toCents(opts.approvalRequest.amount);
-          if (typeof args.amount === 'number') cents = Math.min(cents, money.toCents(args.amount));
+          if (typeof args.amount === 'number') cents = Math.min(cents, worldToCents(args.amount));
           if (id) q.apIns.run(String(id), opts.approvalRequest.subject ?? null, opts.approvalRequest.operation ?? tool,
             cents, opts.key, new Date().toISOString(), JSON.stringify(opts.approvalRequest.meta ?? {}));
         }
@@ -105,7 +113,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
       productId, version, policy, delivery,
       now: new Date(delivery.virtual_now || Date.now()), virtualNow: delivery.virtual_now,
       call: (tool, args) => world.call(tool, args),   // reads only; use effect() for anything that changes the world
-      effect, approvals, state, money, dates,
+      effect, approvals, state, money: ctxMoney, dates,
       read: (opts) => read({ ...opts, requestId: rid }),
       lock: withLock,
       log: (ev, f = {}) => note(ev, f),

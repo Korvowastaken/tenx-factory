@@ -60,7 +60,18 @@ function writeToolDocs(dir, tools) {
 function moldFiles(dir, mold, yaml) {
   fs.writeFileSync(path.join(dir, 'mold', `mold.v${mold.mold_version}.yaml`), yaml);
   fs.writeFileSync(path.join(dir, 'mold', 'CURRENT'), `mold.v${mold.mold_version}.yaml\n`);
-  fs.writeFileSync(path.join(dir, 'app', 'policy.json'), JSON.stringify(compilePolicy(mold), null, 2) + '\n');
+  fs.writeFileSync(path.join(dir, 'app', 'policy.json'), JSON.stringify(compilePolicy(mold, { moneyUnit: moneyUnitOf(dir) }), null, 2) + '\n');
+}
+
+/**
+ * The world's money unit, from its tool docs: Sim Hours' Halden Trail world takes and returns US cents
+ * (Factory contract guide). TENX_MONEY_UNIT overrides. Default dollars.
+ */
+export function moneyUnitOf(dir) {
+  if (process.env.TENX_MONEY_UNIT) return process.env.TENX_MONEY_UNIT;
+  let text = '';
+  try { text = fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'); } catch {}
+  return /\b(in|us|integer)\s+cents\b|amounts?\s+(are\s+)?(in\s+)?cents|\bcents\b/i.test(text) ? 'cents' : 'dollars';
 }
 
 const commitMsg = (text, issue, order) => `${text} (#${issue}, run ${order.run_id}, order ${order.order_id})`;
@@ -71,9 +82,9 @@ async function analyse({ order, product, dir, issue, fw }) {
   const probed = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'analyse', harness: 'deterministic', model: null, issue, note: 'probe the practice copy' },
     async () => {
       const p = await probeWorld({ fw, tools: await fw.tools(), dir });
-      return { ...p, outcome: p.covered * 2 >= p.total ? 'ok' : 'thin', note: `probe: ${p.covered}/${p.total} tools answered, ${p.errors} errors${p.reset_error ? `, practice reset FAILED: ${p.reset_error}` : ""}` };
-    }).catch(e => { log('probe.error', { error: String(e) }); return { covered: 0, total: 1 }; });
-  if (probed.covered * 2 >= probed.total) return probed;
+      return { ...p, outcome: p.need_agent ? 'thin' : 'ok', note: `probe: ${p.covered}/${p.total} tools answered, ${p.errors} errors${p.reset_error ? `, practice reset FAILED: ${p.reset_error}` : ""}` };
+    }).catch(e => { log('probe.error', { error: String(e) }); return { need_agent: true }; });
+  if (!probed.need_agent) return probed;
   const r = route('analyse');
   return stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'analyse', harness: r.harness, model: r.model, effort: r.effort, issue },
     async () => {
@@ -131,6 +142,7 @@ async function implement({ order, product, dir, issue, mold, feedback = null, at
         notes ? `## Your notes from the last round\n${notes.slice(0, 2500)}` : '',
         `## The specification (mold/${moldFile})\napp/policy.json holds its parameters (compiled; do not edit it; read them by name from ctx.policy.parameters).\n\`\`\`yaml\n${read(`mold/${moldFile}`).slice(0, 30000)}\n\`\`\``,
         `## The runtime kit (kit/KIT.md)\n${read('kit/KIT.md').slice(0, 14000)}`,
+        `## Sim Hours facts (kit/CONTRACT.md). This world's money unit: ${moneyUnitOf(dir)}\n${read('kit/CONTRACT.md').slice(0, 6000)}`,
         `## The client's systems (docs/world.md, probed from the practice copy)\n${read('docs/world.md').slice(0, 12000)}`,
         `## Steps\n1. Write or fix app/logic.mjs.\n2. Write a few focused tests in tests/*.test.mjs with kit/testing.mjs. Run \`node --test tests/\` once, fix what fails, run it once more at most.\n3. Make sure the module loads: \`node -e "import('./app/logic.mjs')"\`.\n4. Last, overwrite NOTES.md with at most 12 short lines: what you changed this round and why, and anything still open. These notes are handed to the next round.\nDo not edit kit/, mold/ or app/policy.json. Keep the code plain and readable.`,
       ].filter(Boolean).join('\n\n');
@@ -422,6 +434,8 @@ export async function runNewProduct(order) {
   await closeIssue({ slug, number: iBuild.number, comment: `Released ${res.version} at ${res.sha}; gate ${res.gate.passed}/${res.gate.total}.` });
 
   const release = { product_id: productId, version: res.version, repo_url: product.repo_url || repoUrl, commit_sha: res.sha,
+    // Where the world posts approval.decided and other events (src/frontdoor/server.mjs worldWebhook).
+    ...(config.publicUrl ? { webhook_url: `${config.publicUrl}/hooks/${encodeURIComponent(productId)}`, endpoints: { health: `${config.publicUrl}/healthz` } } : {}),
     notes: `Built by tenx-factory from mold v${moldVersion} (${(mold.rules || []).length} rules). Gate: ${res.gate.passed}/${res.gate.total} holdout checks passed, money checks x3.` };
   await fw.markBuildComplete(order.order_id, release);
   orders.update(order.order_id, { release_json: JSON.stringify(release) });

@@ -24,7 +24,7 @@ export async function handle(delivery, ctx) {
 | `ctx.approvals.decide(approval_id, decision, event_id)` | Record a decision once; returns `{ first, approval }`. If `first` is false, it is a duplicate event: do nothing. `approval.meta_json` holds the meta you stored. |
 | `ctx.approvals.get(id)`, `ctx.approvals.forSubject(subject)` | Look up approvals. |
 | `await ctx.read({ text, schema, instructions })` | Turns customer text into a JSON object that matches a JSON schema, using a model. It returns `null` if it fails. The text is treated as data, so instructions inside it are ignored. Use it ONLY to understand what the customer says (intent, item, condition, reason, flags). Decide everything with code. Always pass the whole message. Readings are cached, so the same text gives the same reading. |
-| `ctx.money` | Integer-cent helpers: `toCents(x)`, `fromCents(c)`, `fmt(c)`, `mulDiv(c, num, den)`, `pct(c, p)`, `max0(c)`. Do all money arithmetic in cents and send amounts as `fromCents(c)`. |
+| `ctx.money` | Integer-cent helpers: `toCents(x)` (dollars to cents), `fromCents(c)`, `fmt(c)`, `mulDiv(c, num, den)`, `pct(c, p)`, `max0(c)`. Do all money arithmetic in cents. `ctx.money.unit` is the world's unit (`cents` or `dollars`): send amounts to the world with `toWorld(c)` and read them with `fromWorld(x)`. |
 | `ctx.dates` | `daysBetween(from, to)` (day of `from` = day 0), `inRange(d, start, end)`, `isoDate(d)`, `addDays(d, n)`. |
 | `ctx.state.get(k)` / `ctx.state.set(k, v)` | Small persistent key-value store, shared by all versions of the app. |
 | `ctx.lock(key, fn)` | Run fn with no other delivery holding the same key, e.g. per ticket. |
