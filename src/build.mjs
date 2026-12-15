@@ -149,7 +149,25 @@ async function appeal({ order, product, mold, checksDoc, failing }) {
   return retracted;
 }
 
+/** Re-validate stored checks (validation rules can be newer than the checks); retract invalid ones and refill coverage. */
+async function revalidateChecks({ order, product, dir, mold, checksDoc }) {
+  let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
+  const live = checksDoc.checks.filter(c => !c.retracted);
+  const v = validateFixtures(live, samples);
+  if (!v.dropped.length) return;
+  for (const d of v.dropped) { const c = checksDoc.checks.find(x => x.id === d.id); c.retracted = true; c.retract_reason = `invalid: ${d.reason}`; }
+  appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, revalidated: true, dropped: v.dropped });
+  const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted));
+  if (missing.length) {
+    const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
+    const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
+    checksDoc.checks.push(...validateFixtures(more.checks || [], samples).kept);
+  }
+  await saveChecks(product.product_id, mold.mold_version, checksDoc);
+}
+
 async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBase, changeNote }) {
+  await revalidateChecks({ order, product, dir, mold, checksDoc });
   let attempt = 1;
   let effort = null;
   for (; attempt <= 4; attempt++) {
