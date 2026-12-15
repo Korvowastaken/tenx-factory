@@ -1,6 +1,7 @@
 // One model call, routed by model name to a backend:
 //   - "gateway-*"            → the Sim Hours metered gateway (order.model_gateway or SIMHOURS_MODEL_* env)
 //   - "provider/model" names → OpenRouter (VPS only; hard daily cap, see guards.mjs)
+//   - claude-* names         → Claude Code CLI (subscription; billed $0 per call, tokens recorded)
 //   - gpt-* names            → Codex CLI (subscription; billed $0 per call, tokens recorded)
 // Every call is written to the ledger by the caller with the usage this returns.
 import { spawn } from 'node:child_process';
@@ -55,11 +56,13 @@ export async function callModel(opts) {
     if (!(await openrouterAllowed(0.02))) throw new ModelUnavailable('OpenRouter daily cap reached');
     r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, opts.model, opts, 'openrouter');
     addOpenrouterSpend(r.cost_usd || 0);
+  } else if (opts.model.startsWith('claude')) {
+    r = await claudeCall(opts);
   } else {
     r = await codexCall(opts);
   }
   r.duration_ms = Date.now() - t0;
-  if (opts.schema) r.json = parseJson(r.text);
+  if (opts.schema) r.json = r.json || parseJson(r.text);
   return r;
 }
 
@@ -132,6 +135,65 @@ async function codexCall(opts) {
   const text = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '';
   fs.rmSync(dir, { recursive: true, force: true });
   return { text, model: opts.model, backend: 'codex-cli', usage, cost_usd: 0 };
+}
+
+/** A text-only Claude Code call: no tools, no settings, no MCP servers, run from an empty directory. */
+async function claudeCall(opts) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenx-claude-'));
+  const args = ['-p', '--output-format', 'json', '--model', opts.model, '--effort', opts.effort || 'low', '--tools', '',
+    '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence'];
+  if (opts.system) args.push('--system-prompt', opts.system);
+  if (opts.schema) args.push('--json-schema', JSON.stringify(opts.schema));
+  try {
+    if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) throw new ModelUnavailable('no CLAUDE_CODE_OAUTH_TOKEN for the builder account');
+    const r = await runClaude(args, opts.user, opts.timeoutMs || 600000, { cwd: dir, env: { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null } });
+    return { text: r.lastMessage, json: r.structured ?? null, model: opts.model, backend: 'claude-code', usage: r.usage, cost_usd: 0 };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/**
+ * Run `claude -p <args>` with the prompt on stdin. Reads the final `result` event of --output-format json or stream-json.
+ * → { code, usage, lastMessage, structured, api_cost_usd }
+ */
+export function runClaude(args, prompt, timeoutMs, { wrap = null, cwd, env: extraEnv = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const cmd = wrap ? wrap.cmd : 'claude';
+    const full = wrap ? [...wrap.args, 'claude', ...args] : args;
+    // A null value removes the variable (e.g. so no API key or other endpoint can override the builder account's token).
+    const env = { ...process.env, NO_COLOR: '1', ...extraEnv };
+    for (const k of Object.keys(env)) if (env[k] === null) delete env[k];
+    const child = spawn(cmd, full, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const usage = { input: 0, cached: 0, output: 0, reasoning: 0 };
+    let result = null, buf = '', errTail = '';
+    const take = line => {
+      if (!line.trim().startsWith('{')) return;
+      try { const e = JSON.parse(line); if (e.type === 'result') result = e; } catch {}
+    };
+    const timer = setTimeout(() => { child.kill('SIGTERM'); }, timeoutMs);
+    child.stdout.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { take(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    });
+    child.stderr.on('data', d => { errTail = (errTail + d).slice(-2000); });
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      take(buf);
+      if (!result || result.is_error) {
+        const why = result ? `${result.subtype}: ${String(result.result || '').slice(0, 300)}` : errTail.slice(-300);
+        log('claude.failed', { code, err: why });
+        return reject(new Error(`claude exited ${code}: ${why}`));
+      }
+      const u = result.usage || {};
+      usage.input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      usage.cached = u.cache_read_input_tokens || 0;
+      usage.output = u.output_tokens || 0;
+      usage.reasoning = u.output_tokens_details?.thinking_tokens || 0;
+      resolve({ code, usage, lastMessage: result.result || '', structured: result.structured_output ?? null, api_cost_usd: result.total_cost_usd ?? null });
+    });
+    child.stdin.end(prompt);
+  });
 }
 
 // Codex's --output-schema wants strict JSON schemas (additionalProperties false, every property required).

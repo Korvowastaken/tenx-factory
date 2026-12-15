@@ -1,14 +1,16 @@
 // Running a coding agent (the builder) on a product workspace, inside a sandbox that hides the holdout checks.
 // VPS: bubblewrap. The whole filesystem is read-only, the product workspace is writable, and tmpfs is laid over
-//      the holdout store, the harness state dir, ~/.secrets, the repo .env, ~/.config/gh, ~/.claude and ~/.t3.
+//      the holdout store, the harness state dir, ~/.secrets, the repo .env, ~/.config/gh and ~/.t3.
+//      The builder's own CLI state (~/.codex, or ~/.claude and ~/.claude.json) stays writable so it can sign in.
 //      no-new-privs (always set by bwrap) stops sudo.
 // Sandbox image: a separate `builder` Unix user that cannot read /srv/tenx-holdouts (mode 0700, tenx-examiner).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config, ROOT } from './config.mjs';
-import { runCodex } from './llm.mjs';
+import { runCodex, runClaude } from './llm.mjs';
 import { gatewayFrom } from './llm.mjs';
+import { openrouterAllowed, addOpenrouterSpend } from './guards.mjs';
 
 const HOME = os.homedir();
 
@@ -17,12 +19,13 @@ export function sandboxWrap(workdir) {
     // In the image the harness runs as root; builders as `builder` (see deploy/Dockerfile).
     return { cmd: 'setpriv', args: ['--reuid=builder', '--regid=builder', '--init-groups', '--no-new-privs', '--', 'env', `HOME=/home/builder`] };
   }
-  const hide = [config.holdoutDir, config.home, path.join(HOME, '.secrets'), path.join(HOME, '.config', 'gh'), path.join(HOME, '.claude'), path.join(HOME, '.t3'), path.join(HOME, 'projects')]
+  // ROOT (the harness repo: its code, .env and records) is hidden wherever it lives; on the VPS it was only
+  // covered by ~/projects, and in WSL (~/tenx-factory) it was readable.
+  const hide = [ROOT, config.holdoutDir, config.home, path.join(HOME, '.secrets'), path.join(HOME, '.config', 'gh'), path.join(HOME, '.t3'), path.join(HOME, 'projects')]
     .filter(p => fs.existsSync(p));
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
   for (const h of hide) args.push('--tmpfs', h);
-  if (fs.existsSync(path.join(ROOT, '.env'))) args.push('--ro-bind', '/dev/null', path.join(ROOT, '.env'));
-  args.push('--bind', path.join(HOME, '.codex'), path.join(HOME, '.codex'));
+  for (const p of ['.codex', '.claude', '.claude.json'].map(n => path.join(HOME, n))) if (fs.existsSync(p)) args.push('--bind', p, p);
   // The workspace lives under the (hidden) harness state dir; bind it back in, writable.
   args.push('--bind', workdir, workdir);
   // The kit's node_modules (read-only) so the builder can run the app and its own tests.
@@ -61,8 +64,10 @@ export function assertCodexCaps() {
   if (u && u.weekly >= CODEX_WEEKLY_CAP) throw new Error(`Codex weekly usage ${u.weekly}% is at the owner's cap (${CODEX_WEEKLY_CAP}%); Codex not started`);
 }
 
-/** Run Codex as the builder on `workdir` with `prompt`. Returns { usage, lastMessage, duration_ms }. */
+/** Run the builder (Claude Code for claude-* models, else Codex) on `workdir` with `prompt`. Returns { usage, lastMessage, duration_ms }. */
 export async function runBuilder({ workdir, prompt, model, effort = 'medium', timeoutMs = 20 * 60000, gateway }) {
+  // claude-* → Claude Code on its own sign-in; provider/model → Claude Code pointed at OpenRouter with that model.
+  if ((String(model).startsWith('claude') || String(model).includes('/')) && !config.sandbox) return runClaudeBuilder({ workdir, prompt, model, effort, timeoutMs });
   const t0 = Date.now();
   assertCodexCaps();
   const args = ['exec', '--skip-git-repo-check', '-m', model, '-c', `model_reasoning_effort=${effort}`, '-c', 'mcp_servers={}',
@@ -83,4 +88,33 @@ export async function runBuilder({ workdir, prompt, model, effort = 'medium', ti
   const r = await runCodex(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir,
     env: { HARNESS_URL: `http://127.0.0.1:${config.internalPort}`, ...(productId ? { PRODUCT_ID: productId } : {}) } });
   return { ...r, duration_ms: Date.now() - t0 };
+}
+
+/** Claude Code as the builder: full tools, no permission prompts, inside the same bubblewrap sandbox as Codex. */
+async function runClaudeBuilder({ workdir, prompt, model, effort, timeoutMs }) {
+  const t0 = Date.now();
+  let productId;
+  try { productId = JSON.parse(fs.readFileSync(path.join(workdir, 'product.json'), 'utf8')).product_id; } catch {}
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort,
+    '--dangerously-skip-permissions', '--strict-mcp-config', '--no-session-persistence'];
+  // The builder gets its own credential and none of the harness's keys.
+  const env = { HARNESS_URL: `http://127.0.0.1:${config.internalPort}`, ...(productId ? { PRODUCT_ID: productId } : {}),
+    OPENROUTER_API_KEY: '', TENX_REGISTRATION_SECRET: '', SIMHOURS_REGISTRATION_SECRET: '' };
+  const viaOpenRouter = model.includes('/');
+  // Subscription path: only the builder account's token may sign Claude Code in (never an API key or another login).
+  if (!viaOpenRouter) {
+    if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) throw new Error('builder needs CLAUDE_CODE_OAUTH_TOKEN (the builder account, from claude setup-token)');
+    Object.assign(env, { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null });
+  }
+  if (viaOpenRouter) {
+    // Paid per token from the OpenRouter key, so the owner's daily cap applies before each builder session.
+    if (!config.models.openrouterKey) throw new Error('builder model needs OpenRouter, but no OPENROUTER_API_KEY is set');
+    if (!(await openrouterAllowed(0.5))) throw new Error('OpenRouter daily cap reached; builder not started');
+    Object.assign(env, { ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_AUTH_TOKEN: config.models.openrouterKey, ANTHROPIC_API_KEY: '' });
+  }
+  const r = await runClaude(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir, env });
+  // Claude Code's own price estimate; the daily cap re-reads OpenRouter's real figure every 30 s.
+  const cost_usd = viaOpenRouter ? (r.api_cost_usd || 0) : 0;
+  if (viaOpenRouter) addOpenrouterSpend(cost_usd);
+  return { ...r, cost_usd, duration_ms: Date.now() - t0 };
 }

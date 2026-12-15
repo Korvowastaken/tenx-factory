@@ -2,9 +2,12 @@
 # with their reason and measured effect. The escalate rule (retry on a stronger setting after a gate failure)
 # follows the idea of Week 1's router (github.com/Korvowastaken/routing-tenx): start cheap, step up on evidence.
 harnesses:
+  claude-code:
+    kind: coding-agent
+    description: Claude Code CLI (claude -p), signed in to a separate builder Claude account by token, runs in the product workspace inside a bubblewrap sandbox that hides the holdouts
   codex-cli:
     kind: coding-agent
-    description: OpenAI Codex CLI (codex exec), runs in the product workspace inside a bubblewrap sandbox that hides the holdouts
+    description: OpenAI Codex CLI (codex exec), same sandbox; the builder until 2026-12-15 (see ROUTING-CHANGES.md)
   llm-call:
     kind: model-call
     description: One schema-checked model call through the harness's model client (OpenRouter on the VPS, the Sim Hours gateway in the sandbox)
@@ -14,25 +17,25 @@ harnesses:
 
 stages:
   discover:        # plan questions, read answers, write the mold
-    harness: codex-cli
-    model: gpt-6.2-sol
+    harness: llm-call
+    model: claude-sonnet-5-5
     effort: low
-    why: Reading people's answers into rules needs judgement; the subscription makes it free per call, low effort keeps usage down.
+    why: Reading people's answers into rules needs judgement. Runs on the builder account's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN), so no per-call bill.
   analyse:         # mold → issues and a build spec
-    harness: codex-cli
-    model: gpt-6.2-sol
+    harness: claude-code
+    model: claude-sonnet-5-5
     effort: low
     why: Mostly restating the mold as tasks.
   implement:       # write app/logic.mjs + app/policy.json on the runtime kit
-    harness: codex-cli
-    model: gpt-6.2-sol
+    harness: claude-code
+    model: claude-sonnet-5-5
     effort: medium
     why: The one stage where code quality decides outcomes.
-    escalate: { model: gpt-6.2-sol, effort: high, after_gate_failures: 1 }
+    escalate: { model: claude-sonnet-5-5, effort: high, after_gate_failures: 1 }
   examine:         # write holdout checks from the mold, never sees the code
     harness: llm-call
-    model: anthropic/claude-sonnet-5.5
-    why: A different model family from the builders, so the checks are a second opinion, not a copy.
+    model: deepseek/deepseek-v4.1-flash
+    why: A different model family from the builders (Claude). Cheap because the examiner writes a lot (checks and appeals, about 500k output tokens in a practice run).
   evaluate:        # run holdouts, gate
     harness: deterministic
     model: none
@@ -42,8 +45,8 @@ stages:
     model: none
     why: Compiling new parameters into app/policy.json needs no model, so the change goes live in minutes.
   change-code:     # change order that needs new logic
-    harness: codex-cli
-    model: gpt-6.2-sol
+    harness: claude-code
+    model: claude-sonnet-5-5
     effort: medium
     why: Same builder as implement, with a time limit.
   reader:          # runtime: customer text → typed JSON, only when deterministic extraction is unsure

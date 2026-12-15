@@ -76,7 +76,7 @@ Write two files:
 2. docs/samples.json: { "<tool>": [ { "args": {...}, "result": {...} } ] }, holding real results you fetched (at most 3 per tool, trimmed).
 Do not call tools that change anything except on the practice copy, and only when needed to see their result shape.`;
       const res = await runBuilder({ workdir: dir, prompt, model: r.model, effort: r.effort, timeoutMs: 12 * 60000, gateway: gatewayOf(order) });
-      return { usage: res.usage, cost_usd: 0, outcome: fs.existsSync(path.join(dir, 'docs', 'world.md')) ? 'ok' : 'no-docs' };
+      return { usage: res.usage, cost_usd: res.cost_usd || 0, outcome: fs.existsSync(path.join(dir, 'docs', 'world.md')) ? 'ok' : 'no-docs' };
     });
 }
 
@@ -98,7 +98,7 @@ async function implement({ order, product, dir, issue, mold, feedback = null, at
       ].filter(Boolean).join('\n\n');
       const res = await runBuilder({ workdir: dir, prompt, model: r.model, effort: eff, timeoutMs: (changeNote ? 15 : 25) * 60000, gateway: gatewayOf(order) });
       const ok = fs.existsSync(path.join(dir, 'app', 'logic.mjs'));
-      return { usage: res.usage, cost_usd: 0, outcome: ok ? 'ok' : 'no-logic', note: `attempt ${attempt}; ${String(res.lastMessage || '').slice(0, 200)}` };
+      return { usage: res.usage, cost_usd: res.cost_usd || 0, outcome: ok ? 'ok' : 'no-logic', note: `attempt ${attempt}; ${String(res.lastMessage || '').slice(0, 200)}` };
     });
 }
 
@@ -132,7 +132,8 @@ async function appeal({ order, product, mold, checksDoc, failing }) {
   const res = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: r.harness, model: r.model, note: `appeal ${failing.map(f => f.id).join(',')}` },
     async () => {
       const out = await callModel({
-        model: r.model, gateway: gatewayOf(order), maxTokens: 4000,
+        // 4000 cut DeepSeek's verdict list off mid-JSON (practice-1, 2026-12-15); its examine replies run to 16k.
+        model: r.model, gateway: gatewayOf(order), maxTokens: 16000,
         schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
         system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold, OR its fixtures leave out data the mold says the app must read (then the app is right to hand off, and the check must be retracted so it can be rewritten).',
         user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nFailed checks, with what the app did:\n${JSON.stringify(failing).slice(0, 20000)}`,
@@ -184,7 +185,9 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
   let attempt = 1;
   let effort = null;
   let best = null; // the candidate with the fewest failed checks so far
-  for (; attempt <= 4; attempt++) {
+  // Builder attempts per gate loop (practice runs set TENX_MAX_ATTEMPTS lower to save the builder account's usage).
+  const maxAttempts = Math.max(1, Number(process.env.TENX_MAX_ATTEMPTS || 4));
+  for (; attempt <= maxAttempts; attempt++) {
     const version = attempt === 1 ? versionBase : `${versionBase}-r${attempt}`;
     const sha = await commitAndPush({ dir, slug: product.slug, message: commitMsg(`${changeNote ? 'Change' : 'Build'} ${version} from mold v${mold.mold_version}`, issue, order) });
     ledger({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'commit', harness: 'deterministic', model: null, outcome: 'ok', commit: sha, issue, note: `candidate ${version}` });
@@ -231,7 +234,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
         g.feedback = again.feedback; g.record = again.record;
       }
     }
-    if (attempt === 4) return { version, sha, gate: g.record, failed: true, feedback: g.feedback };
+    if (attempt === maxAttempts) return { version, sha, gate: g.record, failed: true, feedback: g.feedback };
     const r = route(changeNote ? 'change-code' : 'implement');
     if (r.escalate && attempt >= r.escalate.after_gate_failures) {
       effort = r.escalate.effort;
