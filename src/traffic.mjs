@@ -13,7 +13,7 @@ import { log } from './log.mjs';
 const inFlight = new Map(); // request_id → Promise<result>
 
 function stored(row) {
-  return { request_id: row.request_id, status: row.status, served_by_version: row.served_by_version, summary: row.summary };
+  return { request_id: row.request_id, status: row.status, served_by_version: row.served_by_version || '', summary: row.summary || '' };
 }
 
 export async function deliver(args) {
@@ -34,7 +34,7 @@ async function handle(args) {
   deliveries.insert({ request_id, product_id, run_id: product?.run_id, kind, virtual_now, payload });
 
   const finish = r => {
-    const result = { request_id, status: r.status, served_by_version: r.served_by_version ?? null, summary: r.summary ?? '' };
+    const result = { request_id, status: r.status, served_by_version: r.served_by_version || '', summary: r.summary || '' };
     const latency_ms = Date.now() - t0;
     deliveries.finish(request_id, { ...result, latency_ms });
     appendJsonl(`deliveries/${safeName(product?.run_id || 'no-run')}.jsonl`, {

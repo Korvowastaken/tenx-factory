@@ -9,24 +9,38 @@ import { log } from './log.mjs';
 const queue = [];
 let running = false;
 
+// The answer depends only on the order, so a repeat of the same order_id gets the first answer word for word.
+const acceptedMessage = kind => kind === 'change' ? 'change accepted; building it beside the live version' : 'order accepted; discovery starts now';
+const isUrl = s => { try { return /^https?:$/.test(new URL(String(s)).protocol); } catch { return false; } };
+
 export async function submitOrder(args) {
   const existing = orders.get(args.order_id);
-  if (existing) return { accepted: true, product_id: existing.product_id, message: `order ${args.order_id} already received (state ${existing.state})` };
+  if (existing) return { accepted: true, product_id: existing.product_id, message: acceptedMessage(existing.kind) };
   const kind = args.kind === 'change' ? 'change' : 'new_product';
   if (kind === 'change' && !products.get(args.product_id || '')) {
     return { accepted: false, product_id: args.product_id ?? null, message: `unknown product_id ${args.product_id}` };
   }
   const product_id = kind === 'change' ? args.product_id : newProductId(args);
   const o = orders.insert({ ...args, kind, product_id });
+  // Sim Hours' contract check sends placeholder values (world.mcp_url "check-..."): accept, build nothing.
+  if (!isUrl(args.world?.mcp_url)) {
+    orders.update(o.order_id, { state: 'failed', stage: 'intake', note: 'world.mcp_url is not a URL; nothing was built' });
+    log('order.not_built', { order: o.order_id, reason: 'world.mcp_url is not a URL' });
+    return { accepted: true, product_id, message: acceptedMessage(kind) };
+  }
   appendJsonl('orders/orders.jsonl', { ts: new Date().toISOString(), order_id: o.order_id, run_id: o.run_id, kind, product_id, client_name: o.client_name, virtual_now: o.virtual_now, request_text: o.request_text, has_model_gateway: !!args.model_gateway });
   enqueue(o.order_id, kind === 'change');
-  return { accepted: true, product_id, message: kind === 'change' ? 'change accepted; building it beside the live version' : 'order accepted; discovery starts now' };
+  return { accepted: true, product_id, message: acceptedMessage(kind) };
 }
 
+// Exactly the contract's fields, all strings (Sim Hours refused nulls and extra fields, code output_schema, 2026-12-15).
+// release is the released version, or "" before there is one.
 export function orderStatus(order_id) {
   const o = orders.get(order_id);
-  if (!o) return { order_id, state: 'failed', stage: 'unknown', note: 'unknown order_id', release: null };
-  return { order_id, state: o.state, stage: o.stage, note: o.note, release: o.release_json ? JSON.parse(o.release_json) : null };
+  if (!o) return { state: 'failed', stage: 'unknown', note: 'unknown order_id', release: '' };
+  let release = '';
+  try { release = o.release_json ? String(JSON.parse(o.release_json).version || '') : ''; } catch {}
+  return { state: o.state || 'queued', stage: o.stage || '', note: o.note || '', release };
 }
 
 function enqueue(orderId, urgent) {

@@ -87,7 +87,8 @@ export function startFrontDoor() {
       // so Sim Hours can check describe at registration time.
       const bootstrapOk = !secrets.length && ['initialize', 'notifications/initialized', 'tools/list', 'describe', 'ping'].includes(tool);
       if (!bootstrapOk) {
-        log('frontdoor.refused', { tool, reason: v.reason, ip: req.headers['x-forwarded-for'] || req.socket.remoteAddress });
+        // Header names only (never values), to see how a caller authenticates.
+        log('frontdoor.refused', { tool, reason: v.reason, ip: req.headers['x-forwarded-for'] || req.socket.remoteAddress, header_names: Object.keys(req.headers) });
         res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer realm="tenx-factory"' })
           .end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: `unauthorized: ${v.reason}` }, id: parsed?.id ?? null }));
         return;

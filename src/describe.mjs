@@ -10,8 +10,9 @@ export function loadRouting() {
 
 export function describe() {
   const r = loadRouting();
-  const harnesses = Object.entries(r.harnesses).map(([id, h]) => ({ id, kind: h.kind, description: h.description }));
-  const models = [...new Set(Object.values(r.stages).flatMap(s => [s.model, ...(s.escalate ? [s.escalate.model] : [])]))];
+  // Plain name lists: Sim Hours' health check refused harnesses as objects (code output_schema, 2026-12-15).
+  const harnesses = Object.keys(r.harnesses);
+  const models = [...new Set(Object.values(r.stages).flatMap(s => [s.model, ...(s.escalate ? [s.escalate.model] : [])]))].filter(m => m && m !== 'none');
   return {
     contract_version: '1',
     name: config.name,
