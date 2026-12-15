@@ -58,10 +58,12 @@ function verifyStandardWebhook({ headers, rawBody, secrets, candidates, nowSec, 
 }
 
 /** Check a webhook the WORLD sends to the app (approval.decided, ...), signed with world.webhook_secret. */
+// `secret` may be one secret or a list (every order of a product carries a world; a change order's may differ).
 export function verifyWorldWebhook({ headers, rawBody, secret, nowSec = Math.floor(Date.now() / 1000), toleranceSec = 300 }) {
-  if (!secret) return { ok: false, reason: 'no webhook secret for this product' };
+  const secrets = [...new Set([].concat(secret || []).filter(Boolean))];
+  if (!secrets.length) return { ok: false, reason: 'no webhook secret for this product' };
   if (!headers['webhook-signature']) return { ok: false, reason: 'missing webhook-signature' };
-  return verifyStandardWebhook({ headers, rawBody, secrets: [secret], candidates: [0], nowSec, toleranceSec });
+  return verifyStandardWebhook({ headers, rawBody, secrets, candidates: secrets.map((_, i) => i), nowSec, toleranceSec });
 }
 
 /**

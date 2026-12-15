@@ -49,6 +49,7 @@ export const orders = {
     const sets = keys.map(k => `${k}=?`).join(',');
     db.prepare(`UPDATE orders SET ${sets}, updated_at=? WHERE order_id=?`).run(...keys.map(k => fields[k]), now(), id);
   },
+  forProduct: pid => db.prepare('SELECT * FROM orders WHERE product_id=? ORDER BY created_at DESC').all(pid),
   pending: () => db.prepare("SELECT * FROM orders WHERE state NOT IN ('live','failed') ORDER BY created_at").all(),
 };
 
