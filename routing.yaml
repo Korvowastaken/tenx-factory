@@ -7,7 +7,7 @@ harnesses:
     description: Claude Code CLI (claude -p), signed in to a separate builder Claude account by token, runs in the product workspace inside a bubblewrap sandbox that hides the holdouts
   codex-cli:
     kind: coding-agent
-    description: OpenAI Codex CLI (codex exec), same sandbox; the builder until 2026-12-15 (see ROUTING-CHANGES.md)
+    description: OpenAI Codex CLI (codex exec). One read-only call per question; used for discovery and the examiner (the builder until 2026-12-15)
   llm-call:
     kind: model-call
     description: One schema-checked model call through the harness's model client (OpenRouter on the VPS, the Sim Hours gateway in the sandbox)
@@ -17,10 +17,10 @@ harnesses:
 
 stages:
   discover:        # plan questions, read answers, write the mold
-    harness: llm-call
-    model: claude-sonnet-5-5
-    effort: low
-    why: Reading people's answers into rules needs judgement. Runs on the builder account's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN), so no per-call bill.
+    harness: codex-cli
+    model: gpt-6.2-sol
+    effort: medium
+    why: The client-facing step and the spec everything is built from, so a strong model. Codex subscription (one call at a time, no tools); OpenRouter's openai/gpt-6.2-sol if Codex refuses. Claude is kept for building only.
   analyse:         # mold → issues and a build spec
     harness: claude-code
     model: claude-sonnet-5-5
@@ -33,9 +33,10 @@ stages:
     why: The one stage where code quality decides outcomes.
     escalate: { model: claude-sonnet-5-5, effort: high, after_gate_failures: 1 }
   examine:         # write holdout checks from the mold, never sees the code
-    harness: llm-call
-    model: deepseek/deepseek-v4.1-flash
-    why: A different model family from the builders (Claude). Cheap because the examiner writes a lot (checks and appeals, about 500k output tokens in a practice run).
+    harness: codex-cli
+    model: gpt-6.2-sol
+    effort: medium
+    why: A different model family from the builders (Claude). DeepSeek V4.1 Flash wrote too many wrong checks (self-contradicting, over-strict), which blocked good builds (practice-1..5, 2026-12-15). Codex subscription; OpenRouter's openai/gpt-6.2-sol if Codex refuses.
   evaluate:        # run holdouts, gate
     harness: deterministic
     model: none

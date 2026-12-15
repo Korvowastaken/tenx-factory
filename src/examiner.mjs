@@ -102,7 +102,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
       const priorFor = prior ? prior.checks.filter(c => g.cross ? !(c.rules || []).some(r => ruleIds.includes(r)) || /dup|503|inject|instruction|limit/i.test(c.id + c.title) : (c.rules || []).some(r => g.rules.includes(r))) : null;
       const res = await callModel({
         // No response_format: structured-output mode empties free-form objects (seen 2026-12-14); plain JSON text is parsed.
-        model: route.model, gateway, maxTokens: 24000, timeoutMs: 600000, system: EXAMINER_SYSTEM,
+        model: route.model, effort: route.effort, gateway, maxTokens: 24000, timeoutMs: 600000, system: EXAMINER_SYSTEM,
         user: [
           `Mold (the specification):\n${moldYaml.slice(0, 40000)}`,
           `World tools and their input schemas:\n${JSON.stringify(toolSchemas).slice(0, 10000)}`,
@@ -110,7 +110,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
           `Check format:\n${CHECK_DSL}`,
           g.cross
             ? `Write 5-7 checks for these cross-cutting behaviours: ${CROSS_CUTTING}. List in "rules" every mold rule each check depends on.`
-            : `Write 1-3 checks for EACH of these rules, and only these: ${g.rules.join(', ')}. Cover the boundary of each number (e.g. the last day inside a window and the first day outside).`,
+            : `Write ONE check for each of these rules, and only these: ${g.rules.join(', ')}. Add a second check for a rule only when it has a number or date boundary (the last value inside and the first outside). Fewer, exactly right checks are better than many: every expected value must follow from the mold. Never require a tool call and also forbid that tool; never fix how many internal notes are written; a delivery waiting for an approval may answer handled or deferred.`,
           avoid?.length ? `These scenarios were already shown to the builder; write DIFFERENT scenarios (other items, amounts, dates and wording): ${JSON.stringify(avoid).slice(0, 4000)}` : '',
           priorFor?.length ? `Existing checks from the previous mold version for these rules (keep those still valid under the new mold, fix those whose expectations changed; set "changed_from" on edited ones):\n${JSON.stringify(priorFor).slice(0, 20000)}` : '',
           'Answer with ONE JSON object and nothing else: {"mutating_tools": [...names of tools that change something...], "checks": [...]}. Be concise.',
@@ -176,6 +176,15 @@ export function validateFixtures(checks, samples) {
       }
       if (bad) break;
     }
+    // A check that requires a tool call and also forbids that tool contradicts itself (practice-5: "move no money"
+    // with an expected refund).
+    if (!bad) {
+      const forbidden = new Set(c.expect?.no_calls || []);
+      const clash = (c.expect?.calls || []).find(e => (e.count ?? 1) > 0 && forbidden.has(e.tool));
+      if (clash) bad = `expects a ${clash.tool} call and also forbids ${clash.tool}`;
+    }
+    // Internal notes: the mold does not fix how many there are, so an exact count becomes "at least one" (practice-5).
+    if (!bad) for (const e of c.expect?.calls || []) if (/(^|_)note$/.test(e.tool) && (e.count ?? 1) >= 1) { delete e.count; e.at_least = 1; }
     if (bad) dropped.push({ id: c.id, rules: c.rules, reason: bad }); else kept.push(c);
   }
   return { kept, dropped };
