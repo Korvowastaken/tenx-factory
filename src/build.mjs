@@ -170,6 +170,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       const fresh = await examine({ order, product, mold, toolSchemas, samples, missingRules: rules, gateway: gatewayOf(order),
         avoid: open.map(c => ({ id: c.id, title: c.title })) }).catch(e => { log('examine.fresh_error', { error: String(e) }); return { checks: [] }; });
       const v = validateFixtures(fresh.checks || [], samples);
+      if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
       for (const c of open) c.replaced = true;
       checksDoc.checks.push(...v.kept.map(c => ({ ...c, id: `F-${c.id}`, fresh_for: open.map(o => o.id) })));
       await saveChecks(product.product_id, mold.mold_version, checksDoc);
@@ -185,8 +186,12 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
         const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted));
         if (missing.length) {
           const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
-          const more = await examine({ order, product, mold, toolSchemas, samples: null, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
-          checksDoc.checks.push(...(more.checks || []));
+          let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
+          const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
+          // Replacement checks go through the same fixture validation as the first set.
+          const v = validateFixtures(more.checks || [], samples);
+          if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
+          checksDoc.checks.push(...v.kept);
           await saveChecks(product.product_id, mold.mold_version, checksDoc);
         }
         const again = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });

@@ -156,7 +156,16 @@ export function validateFixtures(checks, samples) {
   const kept = [], dropped = [];
   for (const c of checks) {
     let bad = null;
-    for (const [tool, fxs] of Object.entries(c.world || {})) {
+    // A check must agree with itself: a ticket or order it delivers or expects to be acted on must exist in its own world data.
+    const worldText = JSON.stringify(c.world || {});
+    const ids = [];
+    const collect = o => { if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) {
+      if ((k === 'ticket_id' || k === 'order_number') && typeof v === 'string' && !v.includes('${')) ids.push(v); else collect(v); } };
+    for (const st of c.steps || []) collect(st.delivery?.payload);
+    for (const e of c.expect?.calls || []) if ((e.count ?? 1) > 0) collect(e.args);
+    const missingId = ids.find(v => !worldText.includes(JSON.stringify(v)));
+    if (missingId) bad = `${missingId} is delivered or expected but not in the check's world data`;
+    for (const [tool, fxs] of Object.entries(bad ? {} : c.world || {})) {
       const keys = shapeOf(tool);
       if (!keys) continue;
       for (const fx of fxs || []) {

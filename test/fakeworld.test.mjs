@@ -25,3 +25,19 @@ test('an unfixtured search answers with the sample emptied', async () => {
   const w = createFakeWorld({}, { samples: { payments_find_orders: [{ args: {}, result: { result: { email: 'x', orders: [{ n: 1 }] } } }] } });
   assert.deepEqual(await w.call('payments_find_orders', { email: 'y' }), { email: 'x', orders: [] });
 });
+
+test('a spent error fixture gives way to the next matching fixture, and transient errors are retried', async () => {
+  const w = createFakeWorld({ payments_get_order: [
+    { when: { order_number: 'PR-1' }, error: '503 Service Unavailable', fail_times: 1 },
+    { when: { order_number: 'PR-1' }, result: { order_number: 'PR-1', lines: [] } },
+  ] });
+  const r = await w.call('payments_get_order', { order_number: 'PR-1' });
+  assert.equal(r.order_number, 'PR-1');
+  assert.equal(w.calls.length, 2);
+});
+
+test('a permanent error is not retried', async () => {
+  const w = createFakeWorld({ payments_refund: [{ when: {}, error: 'card declined' }] });
+  await assert.rejects(() => w.call('payments_refund', { amount: 1, idempotency_key: 'k' }));
+  assert.equal(w.calls.length, 1);
+});

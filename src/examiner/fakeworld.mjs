@@ -35,17 +35,24 @@ export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = n
   let n = 0;
   const isMutating = (tool, args) => mutatingTools.includes(tool) || (args && 'idempotency_key' in args);
 
+  // The deployed app reaches the world through kit/world.mjs, which retries transient errors. This fake replaces
+  // that client, so it applies the same retry itself (up to 4 attempts) and records every attempt in `calls`.
   async function call(tool, args = {}) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await callOnce(tool, args); }
+      catch (e) { if (!(e instanceof FakeWorldError) || !e.transient || attempt >= 4) throw e; }
+    }
+  }
+
+  async function callOnce(tool, args = {}) {
     calls.push({ tool, args });
     const list = fixtures[tool] || [];
-    const fx = list.find(f => looseMatch(f.when, args));
+    // The first matching fixture wins, except an error fixture whose fail_times are used up: then the next one does.
+    const failKey = f => `${tool}|${list.indexOf(f)}`;
+    const fx = list.find(f => looseMatch(f.when, args) && !(f.error && f.fail_times != null && (failCounts.get(failKey(f)) || 0) >= f.fail_times));
     if (fx?.error) {
-      const k = `${tool}|${JSON.stringify(fx.when || {})}`;
-      const used = failCounts.get(k) || 0;
-      if (fx.fail_times == null || used < fx.fail_times) {
-        failCounts.set(k, used + 1);
-        throw new FakeWorldError(tool, fx.error, /\b5\d\d\b|unavailable|timeout/i.test(fx.error));
-      }
+      failCounts.set(failKey(fx), (failCounts.get(failKey(fx)) || 0) + 1);
+      throw new FakeWorldError(tool, fx.error, /\b5\d\d\b|unavailable|timeout/i.test(fx.error));
     }
     if (isMutating(tool, args)) {
       const key = args.idempotency_key ? `${tool}|${args.idempotency_key}` : null;
