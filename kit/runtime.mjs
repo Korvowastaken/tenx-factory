@@ -43,7 +43,8 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
         if (!(amt > 0)) throw new GuardError(`${tool}: amount must be positive`);
         if (limitCents != null && amt > limitCents) {
           const ap = opts.approvalId ? q.apGet.get(opts.approvalId) : null;
-          if (!ap || ap.decision !== 'approved' || ap.amount_cents < amt) {
+          // Same words as kit/flow.mjs isApproved, so the helper and the guard never disagree on a decision.
+          if (!ap || !/^(approve|approved|yes|accept|accepted|granted)$/i.test(String(ap.decision || '').trim()) || ap.amount_cents < amt) {
             note('guard.blocked', { tool, key: opts.key, amount: money.fmt(amt), approval: opts.approvalId || null });
             throw new GuardError(`${tool} ${money.fmt(amt)} is above the approval limit and has no matching approval`);
           }

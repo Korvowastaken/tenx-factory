@@ -39,6 +39,13 @@ export async function handle(delivery, ctx) {
 - A delivery that waits on something (e.g. an approval) returns `deferred`. When the decision arrives, finish the work.
 - Make every side effect idempotent through `key`, including replies, notes and status changes.
 
+## Optional helpers (kit/flow.mjs)
+Use them or write the same logic yourself. They hold no client rules; you pass your own tool names, arguments and keys.
+- `route(handlers, aliases)`: returns a `handle` that dispatches by `delivery.kind` (`'schedule.*'` catches any scheduled job) and rejects unknown kinds.
+- `requestApproval(ctx, { tool, args, key, subject, operation, amountCents, meta })`: asks for approval of the TRUE amount (put it in the tool's own amount field too) and returns `{ approvalId }`. Answer the delivery `deferred`.
+- `onApprovalDecided(ctx, { approvalId, decision, eventId }, { approved, denied })`: the first decision recorded counts; a repeated or conflicting event does not change it. The matching handler runs every time, so work that failed after the decision is finished by a re-sent event. Give every step a stable key so finished steps are not repeated. Pass `approvalId` on the money step.
+- `runSteps(ctx, [{ tool, args, key, approvalId? }])`: run side effects in order.
+
 ## Trying things
 - `node kit/practice.mjs --list` lists the world's tools. `node kit/practice.mjs <tool> '<json>'` calls one on the PRACTICE copy.
 - `kit/testing.mjs` gives you `fakeWorld(fixtures)` and `runApp({ policy, logic, world, deliveries })` for your own tests in `tests/` (run them with `node --test tests/`).
