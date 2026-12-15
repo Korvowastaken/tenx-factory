@@ -40,8 +40,10 @@ export function codexUsage() {
     walk(root);
     files.sort((a, b) => b[0] - a[0]);
     for (const [, f] of files.slice(0, 5)) {
-      const m = [...fs.readFileSync(f, 'utf8').matchAll(/"primary":\{"used_percent":([\d.]+)[^}]*\},"secondary":\{"used_percent":([\d.]+)/g)].pop();
-      if (m) return { five_hour: Number(m[1]), weekly: Number(m[2]) };
+      const m = [...fs.readFileSync(f, 'utf8').matchAll(/"primary":\{"used_percent":([\d.]+)[^}]*?(?:"resets_at":(\d+))?\},"secondary":\{"used_percent":([\d.]+)[^}]*?(?:"resets_at":(\d+))?\}/g)].pop();
+      // A reading is only as fresh as the last Codex call: a window whose reset time has passed counts as empty.
+      const now = Date.now() / 1000;
+      if (m) return { five_hour: m[2] && now > Number(m[2]) ? 0 : Number(m[1]), weekly: m[4] && now > Number(m[4]) ? 0 : Number(m[3]) };
     }
   } catch {}
   return null;
