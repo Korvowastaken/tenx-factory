@@ -59,7 +59,14 @@ export async function callModel(opts) {
   } else if (opts.model.startsWith('claude')) {
     r = await claudeCall(opts);
   } else {
-    r = await codexCall(opts);
+    // Codex (subscription) first; if it refuses (owner's usage cap, limit, error), the same model on OpenRouter.
+    try { r = await codexCall(opts); }
+    catch (e) {
+      if (!config.models.openrouterKey || !(await openrouterAllowed(0.5))) throw e;
+      log('codex.fallback', { model: opts.model, reason: String(e?.message || e).slice(0, 200) });
+      r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, `openai/${opts.model}`, opts, 'openrouter');
+      addOpenrouterSpend(r.cost_usd || 0);
+    }
   }
   r.duration_ms = Date.now() - t0;
   if (opts.schema) r.json = r.json || parseJson(r.text);
@@ -180,6 +187,8 @@ export function runClaude(args, prompt, timeoutMs, { wrap = null, cwd, env: extr
     child.on('close', code => {
       clearTimeout(timer);
       take(buf);
+      // Reaching the turn cap is not a failure: the files written so far stay, and the gate judges them.
+      if (result?.subtype === 'error_max_turns') { log('claude.max_turns', { turns: result.num_turns }); result.is_error = false; result.result = result.result || `stopped at the turn cap (${result.num_turns} turns)`; }
       if (!result || result.is_error) {
         const why = result ? `${result.subtype}: ${String(result.result || '').slice(0, 300)}` : errTail.slice(-300);
         log('claude.failed', { code, err: why });

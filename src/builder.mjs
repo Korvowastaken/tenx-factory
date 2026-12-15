@@ -11,6 +11,7 @@ import { config, ROOT } from './config.mjs';
 import { runCodex, runClaude } from './llm.mjs';
 import { gatewayFrom } from './llm.mjs';
 import { openrouterAllowed, addOpenrouterSpend } from './guards.mjs';
+import { log } from './log.mjs';
 
 const HOME = os.homedir();
 
@@ -91,11 +92,31 @@ export async function runBuilder({ workdir, prompt, model, effort = 'medium', ti
 }
 
 /** Claude Code as the builder: full tools, no permission prompts, inside the same bubblewrap sandbox as Codex. */
+// Each turn re-sends the whole conversation, so turns are what cost tokens: capped per session (owner's choice: 15,
+// raised only if practice runs show sessions ending unfinished). Only the tools a builder needs are offered.
+const MAX_TURNS = Number(process.env.TENX_MAX_TURNS || 15);
+const BUILDER_TOOLS = 'Read,Edit,Write,Bash,Glob,Grep';
+// When the builder account's subscription window is used up mid-build, the session moves to this model on OpenRouter.
+const FALLBACK_MODEL = process.env.TENX_BUILDER_FALLBACK || 'anthropic/claude-haiku-5.5';
+const isUsageLimit = e => /hit your .*limit|usage limit|rate.?limit|5-hour limit|weekly limit/i.test(String(e?.message || e));
+
 async function runClaudeBuilder({ workdir, prompt, model, effort, timeoutMs }) {
+  try {
+    return await runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs });
+  } catch (e) {
+    if (model.includes('/') || !isUsageLimit(e) || !config.models.openrouterKey) throw e;
+    log('builder.fallback', { from: model, to: FALLBACK_MODEL, reason: String(e?.message || e).slice(0, 200) });
+    const r = await runClaudeBuilderOnce({ workdir, prompt, model: FALLBACK_MODEL, effort, timeoutMs });
+    return { ...r, fallback_from: model, model: FALLBACK_MODEL };
+  }
+}
+
+async function runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs }) {
   const t0 = Date.now();
   let productId;
   try { productId = JSON.parse(fs.readFileSync(path.join(workdir, 'product.json'), 'utf8')).product_id; } catch {}
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort,
+    '--max-turns', String(MAX_TURNS), '--tools', BUILDER_TOOLS,
     '--dangerously-skip-permissions', '--strict-mcp-config', '--no-session-persistence'];
   // The builder gets its own credential and none of the harness's keys.
   const env = { HARNESS_URL: `http://127.0.0.1:${config.internalPort}`, ...(productId ? { PRODUCT_ID: productId } : {}),
