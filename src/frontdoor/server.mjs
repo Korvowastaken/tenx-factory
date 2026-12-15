@@ -1,12 +1,15 @@
 // The front door: an MCP server (Streamable HTTP, stateless) implementing Factory contract v1.
 // Tools: describe, submit_order, order_status, deliver. Every call is checked against the registration secret
-// and the X-SimHours-Signature HMAC before the MCP layer sees it.
+// (Standard Webhooks signature) before the MCP layer sees it.
+// Also POST /hooks/<product_id>: the world's outbound webhooks (approval.decided, refund.settled), sent to the
+// release's webhook_url and signed with world.webhook_secret. Each becomes a delivery to the product's live app.
 import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { config } from '../config.mjs';
-import { verifyRequest } from './auth.mjs';
+import { verifyRequest, verifyWorldWebhook } from './auth.mjs';
+import { products, orders, kvGet, kvSet } from '../store.mjs';
 import { log } from '../log.mjs';
 import { submitOrder, orderStatus } from '../orders.mjs';
 import { deliver } from '../traffic.mjs';
@@ -62,6 +65,37 @@ function toolNameOf(msg) {
   return msg?.method;
 }
 
+/**
+ * A world webhook: { type, timestamp, data }. Verified with the product's world.webhook_secret, deduplicated on
+ * webhook-id (the world retries at +5 s, +30 s, +2 min), answered at once, then passed to the live app as a delivery
+ * of kind <type> with request_id "wh-<webhook-id>" and the webhook-id as event_id, so the app's own duplicate
+ * handling (two different webhooks for one decision) still applies.
+ */
+async function worldWebhook(req, res, productId) {
+  const send = (code, obj) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(obj));
+  let raw;
+  try { raw = await readBody(req, 256 * 1024); } catch { return send(413, { error: 'too large' }); }
+  const product = products.get(productId);
+  const order = product?.last_order_id ? orders.get(product.last_order_id) : null;
+  let world = null;
+  try { world = order ? JSON.parse(order.world_json || 'null') : null; } catch {}
+  const v = verifyWorldWebhook({ headers: req.headers, rawBody: raw, secret: world?.webhook_secret, toleranceSec: config.signatureToleranceSec });
+  if (!v.ok) { log('webhook.refused', { product: productId, reason: v.reason }); return send(401, { error: v.reason }); }
+  let env;
+  try { env = JSON.parse(raw.toString('utf8')); } catch { return send(400, { error: 'body is not JSON' }); }
+  const whId = String(req.headers['webhook-id']);
+  const seenKey = `wh:${productId}:${whId}`;
+  if (kvGet(seenKey)) { log('webhook.duplicate', { product: productId, webhook_id: whId, type: env.type }); return send(200, { received: true, duplicate: true }); }
+  kvSet(seenKey, { at: new Date().toISOString(), type: env.type });
+  send(200, { received: true });
+  const data = env.data && typeof env.data === 'object' ? env.data : {};
+  const delivery = { product_id: productId, request_id: `wh-${whId}`, kind: String(env.type || 'webhook'),
+    virtual_now: data.virtual_now || env.timestamp || null, payload: { ...data, event_id: data.event_id || whId } };
+  log('webhook.received', { product: productId, webhook_id: whId, type: env.type });
+  deliver(delivery).then(r => log('webhook.delivered', { product: productId, webhook_id: whId, status: r.status }))
+    .catch(e => log('webhook.error', { product: productId, webhook_id: whId, error: String(e?.message || e).slice(0, 300) }));
+}
+
 export function startFrontDoor() {
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -69,6 +103,8 @@ export function startFrontDoor() {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, name: config.name, version: config.version }));
       return;
     }
+    const hook = url.pathname.match(/^\/hooks\/([^/]+)$/);
+    if (hook && req.method === 'POST') { await worldWebhook(req, res, decodeURIComponent(hook[1])); return; }
     if (url.pathname !== '/mcp' && url.pathname !== '/') { res.writeHead(404).end(); return; }
     if (req.method !== 'POST') {
       res.writeHead(405, { allow: 'POST' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null }));

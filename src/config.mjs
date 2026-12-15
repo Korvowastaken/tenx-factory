@@ -38,6 +38,9 @@ export const config = {
   repoUrl: env.TENX_REPO_URL || 'https://github.com/Korvowastaken/tenx-factory',
   ghOwner: env.TENX_GH_OWNER || 'Korvowastaken',
   gitRemote: env.SIMHOURS_GIT_REMOTE || null, // sandbox: push product repos here instead of GitHub
+  // Public base address of the front door; the world posts its webhooks to <publicUrl>/hooks/<product_id>.
+  // Not set in the sandbox image unless the run provides one (over relay, webhooks arrive another way).
+  publicUrl: (env.TENX_PUBLIC_URL || (sandbox ? '' : 'https://77-216-252-43.sslip.io')).replace(/\/$/, '') || null,
   budgetUsd: Number(env.SIMHOURS_BUDGET_USD || env.TENX_BUDGET_USD || 25),
   signatureToleranceSec: Number(env.TENX_SIG_TOLERANCE || 300),
   appPortBase: Number(env.TENX_APP_PORT_BASE || 9100),

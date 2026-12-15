@@ -57,6 +57,13 @@ function verifyStandardWebhook({ headers, rawBody, secrets, candidates, nowSec, 
   return { ok: true, secretIndex: idx };
 }
 
+/** Check a webhook the WORLD sends to the app (approval.decided, ...), signed with world.webhook_secret. */
+export function verifyWorldWebhook({ headers, rawBody, secret, nowSec = Math.floor(Date.now() / 1000), toleranceSec = 300 }) {
+  if (!secret) return { ok: false, reason: 'no webhook secret for this product' };
+  if (!headers['webhook-signature']) return { ok: false, reason: 'missing webhook-signature' };
+  return verifyStandardWebhook({ headers, rawBody, secrets: [secret], candidates: [0], nowSec, toleranceSec });
+}
+
 /**
  * Check a request. Returns { ok, reason, secretIndex }.
  * - secrets: list of currently accepted registration secrets.
