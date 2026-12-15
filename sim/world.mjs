@@ -90,6 +90,16 @@ function money(x, field = 'amount') {
 }
 const r2 = (x) => Math.round(x * 100) / 100;
 
+// Like Sim Hours' Halden Trail world 2.0.0 (Factory contract guide): money tools take and return integer US cents.
+// Internally the simulator keeps dollars; these convert at the tool boundary. SIM_MONEY_UNIT=dollars turns it off.
+const CENTS = process.env.SIM_MONEY_UNIT !== 'dollars';
+const MONEY_KEYS = new Set(['amount', 'price_paid', 'shipping_fee', 'list_price', 'refunded', 'remaining', 'refund_total', 'shipping_refunded', 'paid', 'total', 'price']);
+function centsOut(v, key = null) {
+  if (Array.isArray(v)) return v.map((x) => centsOut(x));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, centsOut(x, k)]));
+  return typeof v === 'number' && MONEY_KEYS.has(key) ? Math.round(v * 100) : v;
+}
+
 // --------------------------------------------------------------------------
 // Tool table
 // --------------------------------------------------------------------------
@@ -193,7 +203,12 @@ const TOOLS = [
   {
     name: 'helpdesk_get_ticket', kinds: BOTH, svc: 'helpdesk', desc: 'Read a ticket with its replies, internal notes and status.',
     schema: { ticket_id: z.string() },
-    handler: ({ copy }, a) => structuredClone(getTicket(copy, a.ticket_id)),
+    // The real world's shape: the customer's message is the top-level text; ticket.text is empty.
+    handler: ({ copy }, a) => {
+      const t = structuredClone(getTicket(copy, a.ticket_id));
+      const { replies = [], ...rest } = t;
+      return { ticket_id: t.ticket_id, ticket: { ...rest, body: undefined, text: '' }, text: t.body || t.text || '', replies, merged_into: null };
+    },
   },
   {
     name: 'helpdesk_reply', kinds: BOTH, svc: 'helpdesk', mutating: true, desc: 'Send a reply to the customer on a ticket.',
@@ -350,7 +365,7 @@ function buildServer(run, kind) {
   const server = new McpServer({ name: 'sim-hours-world-halden-trail', version: '0.1.0' });
   for (const t of TOOLS) {
     if (!t.kinds.includes(kind)) continue;
-    server.registerTool(t.name, { description: t.desc, inputSchema: t.schema }, async (args) => {
+    server.registerTool(t.name, { description: t.desc + (CENTS && (t.name.startsWith('payments_') || t.name === 'teamchat_request_approval') ? ' Amounts are integers in US cents.' : ''), inputSchema: t.schema }, async (args) => {
       const copyName = kind === 'factory' ? 'practice' : 'live';
       const copy = run.copies[copyName];
       const ctx = { run, kind, copy };
@@ -367,7 +382,12 @@ function buildServer(run, kind) {
         return ok(prev);
       }
       try {
-        const result = t.handler(ctx, args);
+        // Channel names have no "#" in Sim Hours ("#refund-approvals" returns channel_unknown).
+        if (typeof args.channel === 'string' && args.channel.startsWith('#')) throw new ToolFail('channel_unknown');
+        const input = CENTS && typeof args.amount === 'number' ? { ...args, amount: args.amount / 100 } : args;
+        if (CENTS && typeof args.amount === 'number' && !Number.isInteger(args.amount)) throw new ToolFail('amount must be an integer number of cents');
+        const raw = t.handler(ctx, input);
+        const result = CENTS ? centsOut(raw) : raw;
         if (ikey) copy.idem.set(ikey, result);
         logEvent(run, { ...base, result, mutating: !!t.mutating });
         return ok(result);

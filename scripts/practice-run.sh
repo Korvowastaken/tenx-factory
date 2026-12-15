@@ -8,7 +8,7 @@ NAME=${1:-practice-$(date -u +%Y%m%d-%H%M)}
 D=$PWD/var/$NAME
 mkdir -p "$D/sim" "$D/remotes"
 if curl -s -m 2 localhost:8790/healthz >/dev/null; then echo "port 8790 is already in use; stop the other test harness first"; exit 1; fi
-export TENX_HOME=$D TENX_RECORDS=$D/records SIMHOURS_GIT_REMOTE="$D/remotes/{repo}.git" TENX_REGISTRATION_SECRET=testsecret \
+export TENX_PUBLIC_URL=http://127.0.0.1:8790 TENX_HOME=$D TENX_RECORDS=$D/records SIMHOURS_GIT_REMOTE="$D/remotes/{repo}.git" TENX_REGISTRATION_SECRET=testsecret \
   PORT=8790 TENX_INTERNAL_PORT=8791 TENX_QUIET=1 TENX_MAX_ATTEMPTS=${2:-3}
 nohup node src/main.mjs --tenx-test >> "$D/harness.out" 2>&1 &
 echo $! > "$D/harness.pid"

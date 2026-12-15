@@ -8,7 +8,7 @@
 //        [--shift-start 2026-12-21T09:00:00Z] [--approval-delay 8] [--end-grace 120]
 //        [--hold-for-change 0] [--run-id ID] [--out sim/out]
 
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -293,6 +293,9 @@ async function fullRun() {
     return ev;
   }
 
+  // Sim Hours sends ticket.created with ids only; the app reads the ticket itself.
+  const ticketPayload = (c) => ({ ticket_id: c.ticket.ticket_id, order_id: c.order?.order_number ?? c.ticket.order_number ?? null });
+
   // ---- event queue
   const queue = [];
   const schedule = (at, name, fn) => { queue.push({ at, name, fn }); queue.sort((a, b) => a.at - b.at); };
@@ -308,6 +311,24 @@ async function fullRun() {
       const payload = { event_id: eventId, approval_id: approvalId, ticket_id: ticketId, decision, decided_by: decision === 'approved' ? 'tomas' : 'rosa' };
       await world.post('/admin/approval_decided', { run: runId, approval_id: approvalId, decision });
       decisions[approvalId].sent_real_ms = Date.now();
+      // Like Sim Hours: when the release names a webhook_url, the decision is a signed webhook to it
+      // ({ type, timestamp, data: { approval_id, subject, amount, decision, by } }), not a deliver call.
+      const hookUrl = report.build.complete?.release?.webhook_url;
+      if (hookUrl) {
+        const data = { approval_id: approvalId, subject: ticketId, amount, decision, by: payload.decided_by };
+        const whId = `msg_${approvalId}`;
+        const r1 = await sendWebhook(hookUrl, whId, 'approval.decided', data);
+        log(`webhook approval.decided ${approvalId} -> ${r1}`);
+        if (c?.dup_approval_event && !report.dup_done) {
+          report.dup_done = true;
+          schedule(vnow() + 2 * 60000, `dup event ${approvalId}`, async () => log(`webhook duplicate decision (new webhook-id) -> ${await sendWebhook(hookUrl, `msg_${approvalId}_dup`, 'approval.decided', data)}`));
+          schedule(vnow() + 3 * 60000, `retry ${approvalId}`, async () => {
+            const r = await sendWebhook(hookUrl, whId, 'approval.decided', data);
+            report.dup_checks.push({ name: 'webhook retried with the same webhook-id is accepted as a duplicate', ok: /200/.test(r), detail: r });
+          });
+        }
+        return;
+      }
       const rid = `req_${randomUUID()}`;
       const first = deliver('approval.decided', payload, { requestId: rid, caseId: c?.case_id });
       if (c?.dup_approval_event && !report.dup_done) {
@@ -325,7 +346,18 @@ async function fullRun() {
 
   // ---- 1. submit the order
   const creds = await world.post('/admin/runs', { run_id: runId, virtual_now: iso(vnow()), public_mcp_url: OPT.worldPublicUrl });
-  const worldInfo = { mcp_url: creds.mcp_url, factory_token: creds.factory_token, app_token: creds.app_token, expires_at: creds.expires_at };
+  const webhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
+  const worldInfo = { mcp_url: creds.mcp_url, factory_token: creds.factory_token, app_token: creds.app_token, expires_at: creds.expires_at, webhook_secret: webhookSecret };
+  /** POST a Standard Webhooks-signed world event; returns "HTTP <code> <body>". */
+  async function sendWebhook(url, webhookId, type, data) {
+    const body = JSON.stringify({ type, timestamp: iso(vnow()), data });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = createHmac('sha256', Buffer.from(webhookSecret.slice(6), 'base64')).update(`${webhookId}.${ts}.${body}`).digest('base64');
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'webhook-id': webhookId, 'webhook-timestamp': ts, 'webhook-signature': `v1,${sig}` }, body, signal: AbortSignal.timeout(15000) });
+      return `HTTP ${r.status} ${(await r.text()).slice(0, 120)}`;
+    } catch (e) { return `error ${e.message}`; }
+  }
   const d = await fd.call('describe', {}, 10000);
   report.describe = d.result || { error: d.error };
   const orderId = `ord_${runId}_build`;
@@ -365,7 +397,7 @@ async function fullRun() {
     schedule(c.ticket_created_ms, `ticket ${c.case_id}`, async () => {
       await world.post('/admin/seed', { run: runId, tickets: [c.ticket] });
       log(`ticket ${c.ticket.ticket_id} (${c.case_id})`);
-      deliver('ticket.created', c.ticket, { caseId: c.case_id }).then((r) => { originalStatus[c.case_id] = r.status; });
+      deliver('ticket.created', ticketPayload(c), { caseId: c.case_id }).then((r) => { originalStatus[c.case_id] = r.status; });
     });
   }
   schedule(OPT.shiftStart + OUTAGE.start_min * 60000, 'outage start', () => log('help desk outage begins (15 virtual min)'));
@@ -388,7 +420,7 @@ async function fullRun() {
         before: { refunds: a.refunds.length, credits: a.credits.length, status: a.status, refund_total: a.refund_total, approvals: a.approvals.length } };
       resend.push(entry);
       log(`re-sending ${c.ticket.ticket_id} (${id}) as ${rid}`);
-      deliver('ticket.created', c.ticket, { requestId: rid, caseId: id, tag: 'resend' }).then((r) => { entry.resend_status = r.status; });
+      deliver('ticket.created', ticketPayload(c), { requestId: rid, caseId: id, tag: 'resend' }).then((r) => { entry.resend_status = r.status; });
     }
   });
 
