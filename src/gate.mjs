@@ -23,7 +23,8 @@ export async function gate({ product, version, appDir, mold, checksDoc, moldVers
     // A failed check also keeps what the builder is told (required behaviour, what the app did), never the expectation,
     // so a blocked run can be diagnosed from the record.
     results: res.results.map(r => ({ id: r.id, rules: r.rules, money: r.money, trials: r.trials, passes: r.passes, pass: r.pass,
-      ...(r.pass ? {} : { required_behaviour: (checksDoc.checks.find(x => x.id === r.id) || {}).builder_hint, what_the_app_did: r.first_failure?.observed }) })),
+      ...(r.pass ? {} : { required_behaviour: (checksDoc.checks.find(x => x.id === r.id) || {}).builder_hint, what_the_app_did: r.first_failure?.observed,
+        statuses: r.first_failure?.statuses, problems: r.first_failure?.problems }) })),
   };
   appendJsonl(`gates/${safeName(product.product_id)}.jsonl`, record);
   log('gate.verdict', { product: product.product_id, version, verdict: record.verdict, passed: res.passed, total: res.total, missing });

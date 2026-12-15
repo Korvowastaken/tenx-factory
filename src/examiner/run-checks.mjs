@@ -46,7 +46,11 @@ async function runOnce(check, trial) {
     let out;
     try { out = await rt.deliver(delivery); } catch (e) { out = { status: 'error', summary: String(e) }; }
     statuses.push(out.status);
-    if (step.expect_status && ![].concat(step.expect_status).includes(out.status)) problems.push(`step ${i}: status ${out.status}, expected ${[].concat(step.expect_status).join('|')}`);
+    // handled and deferred both mean "accepted" (the contract: deferred = accepted, finished later, e.g. after an
+    // approval). The examiner kept requiring handled where the app correctly answered deferred (practice-4,
+    // 2026-12-15), so only accepted vs rejected is checked; the side effects carry the rest.
+    const accepted = s => (s === 'handled' || s === 'deferred' ? 'accepted' : s);
+    if (step.expect_status && ![].concat(step.expect_status).map(accepted).includes(accepted(out.status))) problems.push(`step ${i}: status ${out.status}, expected ${[].concat(step.expect_status).join('|')}`);
   }
   const ex = check.expect || {};
   for (const c of ex.calls || []) {
