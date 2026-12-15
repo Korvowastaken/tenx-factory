@@ -22,7 +22,7 @@ TRP2 Week 2 (10 Academy). A delivery harness that takes a client's request from 
 `RESULTS.md` and `RELEASES.md` are generated from these by `node scripts/results.mjs`.
 
 ## Start it
-Requires Node 22, git, bubblewrap, the Codex CLI (logged in), `gh` (logged in) and Caddy for TLS.
+Requires Node 22, git, bubblewrap, the Claude Code CLI (the builder, signed in to a separate builder account through `CLAUDE_CODE_OAUTH_TOKEN` in `~/.secrets/tenx.env`), the Codex CLI (logged in; discovery and the examiner), `gh` (logged in) and Caddy for TLS.
 
 ```bash
 npm ci
@@ -54,10 +54,10 @@ From [`routing.yaml`](routing.yaml), which `describe` reports:
 
 | Harness | Used for | Model |
 |---|---|---|
-| Codex CLI (`codex exec`, in bubblewrap) | discover, analyse, implement, change-code | `gpt-6.2-sol` (low/medium, high on escalation) |
-| One model call (`src/llm.mjs`) | examine | `anthropic/claude-sonnet-5.5` (OpenRouter) |
-| One model call | reader (runtime) | `google/gemini-2.5-flash-lite` (OpenRouter), or the order's gateway |
-| Plain code | evaluate (gate), change-params, deploy | none |
+| Codex CLI (`codex exec`, one read-only call at a time) | discover (questions, mold), examine (holdout checks, appeals) | `gpt-6.2-sol` (medium) |
+| Claude Code CLI (`claude -p`, in bubblewrap, at most 15 turns a session) | analyse (only when the probe is thin), implement, change-code | `claude-sonnet-5-5` on the builder account (medium, high after a gate failure); `anthropic/claude-haiku-5.5` on OpenRouter if that account's window runs out |
+| One model call (`src/llm.mjs`) | reader (runtime) | `google/gemini-2.5-flash-lite` (OpenRouter), or the order's gateway |
+| Plain code | probe the systems, read the policy pages, evaluate (gate), change-params, deploy | none |
 
 In the sandbox image the same stages use the Sim Hours gateway (`sandbox_overrides` in `routing.yaml`).
 
@@ -66,9 +66,10 @@ In the sandbox image the same stages use the Sim Hours gateway (`sandbox_overrid
 - **Reused**:
   - [Model Context Protocol TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) (front door server, world client)
   - [zod](https://zod.dev) and [yaml](https://eemeli.org/yaml/)
-  - [OpenAI Codex CLI](https://github.com/openai/codex) as the builder
+  - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) as the builder
+  - [OpenAI Codex CLI](https://github.com/openai/codex) for discovery and the examiner
   - [bubblewrap](https://github.com/containers/bubblewrap) for the builder sandbox
   - [Caddy](https://caddyserver.com) for TLS
   - [sslip.io](https://sslip.io) for a DNS name
   - Node's built-in `node:sqlite`
-- **From Week 1** ([routing-tenx](https://github.com/Korvowastaken/routing-tenx)): the routing rule "start on the cheaper setting, step up only on evidence". Here it shows up as the builder's effort escalating after a gate block (`routing.yaml` `escalate`, logged in `routing-changes.jsonl`). The Week 1 plugin itself is a Pi extension and is not loaded here, because Pi is not installed on this VPS and the builders are Codex.
+- **From Week 1** ([routing-tenx](https://github.com/Korvowastaken/routing-tenx)): the routing rule "start on the cheaper setting, step up only on evidence". Here it shows up as the builder's effort escalating after a gate block (`routing.yaml` `escalate`, logged in `routing-changes.jsonl`). The Week 1 plugin itself is a Pi extension and is not loaded here, because Pi is not installed on this VPS and the builders run on Claude Code.

@@ -87,3 +87,24 @@ On a change order, the current version keeps serving until its replacement passe
 - (c) Show the inputs and the expected outcomes.
 
 **Sol: (b).** The inputs let the builder reproduce the failure and work out the correct behaviour from the mold, while the assertions stay private. Each disclosed check id is logged (`gates/<product>.disclosed.jsonl`), so graders can see which cases left the holdout set. This revises D1's fixture policy and keeps D4's strict gate. The final candidate must pass the full private suite, including fresh examiner-written cases for the same rules as the disclosed checks. Implemented in `src/gate.mjs` (feedback) and `src/build.mjs` (`gateLoop`: fresh checks before release).
+
+## D7. Today's setup: who builds, who checks, how strict, how many tokens (Tue 2026-12-15)
+
+Robel's choices for the run against the real Sim Hours world, after practice runs 1 to 6b. These were made by Robel, not put to a reviewer.
+
+**Builder: Claude Code on a second Claude account.** The builder is `claude -p` with `claude-sonnet-5-5` (medium effort, high after a gate failure), signed in to a separate builder account through `CLAUDE_CODE_OAUTH_TOKEN`, so the builds never use up Robel's own account. It runs in the same bubblewrap sandbox the Codex builder used (holdouts, `var/`, `~/.secrets` and `gh` hidden). If the account's usage window runs out mid-build, the session moves to `anthropic/claude-haiku-5.5` on OpenRouter under the $3/day cap (`src/builder.mjs`). For practice runs the owner stops the run instead and waits for the reset.
+
+**Sol for discovery and for the checks.** `gpt-6.2-sol` through Codex plans the questions, writes the mold, writes the holdout checks and judges appeals. DeepSeek V4.1 Flash wrote self-contradicting and over-strict checks that blocked good builds (practice-1..5), and Sol is a different model family from the Claude builder, which keeps checks independent of the code they judge. Checks that contradict each other are dropped before the gate (`b66b0c3`).
+
+**The gate stays strict (D4), with one safeguard.** Nothing is released unless it passes 100% of the live checks. Before giving up, the best earlier candidate (fewest failed checks) is re-tested against the final suite, because appeals and fresh checks change the suite between attempts (`src/build.mjs` `gateLoop`). A candidate that breaks more than the best one is rolled back to the best one's code before the next attempt.
+
+**Token cuts** (earlier runs used about 2.5-3.7M input tokens):
+- Probe the systems with plain code (`src/probe.mjs`) instead of an agent. The agent ran only when the probe covered under half the tools; it had spent 330-470k tokens learning the same shapes.
+- Give the builder everything up front in one prompt (mold, KIT.md, CONTRACT.md, probed world, failing checks), so it does not spend turns reading files.
+- At most 15 turns per builder session.
+- Rounds hand over through a short NOTES.md (at most 12 lines) instead of a long history.
+- Appeals of failing checks go in batches of 4 with short reasons.
+
+**Later the same evening:**
+- Discovery now also reads the client's written policy pages with read-only tools (`src/documents.mjs`). The Halden Trail world lists a "Policy pages" system, and the interview alone could miss what is written there.
+- A world webhook counts as received only once the live app has taken it. Before, a webhook that arrived while no version was live was answered 200 and the decision was lost.
