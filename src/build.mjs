@@ -75,7 +75,8 @@ export function moneyUnitOf(dir) {
   if (process.env.TENX_MONEY_UNIT) return process.env.TENX_MONEY_UNIT;
   let text = '';
   try { text = fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'); } catch {}
-  return /\b(in|us|integer)\s+cents\b|amounts?\s+(are\s+)?(in\s+)?cents|\bcents\b/i.test(text) ? 'cents' : 'dollars';
+  // Sim Hours' contract check says "Minor units." instead of cents (live run, 2026-12-16).
+  return /\b(in|us|integer)\s+cents\b|amounts?\s+(are\s+)?(in\s+)?cents|\bcents\b|minor[\s_-]+units?/i.test(text) ? 'cents' : 'dollars';
 }
 
 const commitMsg = (text, issue, order) => `${text} (#${issue}, run ${order.run_id}, order ${order.order_id})`;
