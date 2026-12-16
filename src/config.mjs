@@ -16,6 +16,7 @@ function loadDotEnv(file) {
 }
 loadDotEnv(path.join(ROOT, '.env'));
 loadDotEnv(path.join(os.homedir(), '.secrets', 'tenx.env'));
+loadDotEnv(path.join(os.homedir(), '.secrets', 'claude-account-3.env'));
 
 const env = process.env;
 const sandbox = !!env.SIMHOURS_WORKDIR;

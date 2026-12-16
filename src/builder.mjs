@@ -11,6 +11,7 @@ import { config, ROOT } from './config.mjs';
 import { runCodex, runClaude } from './llm.mjs';
 import { gatewayFrom } from './llm.mjs';
 import { openrouterAllowed, addOpenrouterSpend } from './guards.mjs';
+import { usableAccounts, isUsageLimit, rest } from './claudeaccounts.mjs';
 import { log } from './log.mjs';
 
 const HOME = os.homedir();
@@ -98,20 +99,25 @@ const MAX_TURNS = Number(process.env.TENX_MAX_TURNS || 15);
 const BUILDER_TOOLS = 'Read,Edit,Write,Bash,Glob,Grep';
 // When the builder account's subscription window is used up mid-build, the session moves to this model on OpenRouter.
 const FALLBACK_MODEL = process.env.TENX_BUILDER_FALLBACK || 'anthropic/claude-haiku-5.5';
-const isUsageLimit = e => /hit your .*limit|usage limit|rate.?limit|5-hour limit|weekly limit/i.test(String(e?.message || e));
 
 async function runClaudeBuilder({ workdir, prompt, model, effort, timeoutMs }) {
-  try {
-    return await runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs });
-  } catch (e) {
-    if (model.includes('/') || !isUsageLimit(e) || !config.models.openrouterKey) throw e;
-    log('builder.fallback', { from: model, to: FALLBACK_MODEL, reason: String(e?.message || e).slice(0, 200) });
-    const r = await runClaudeBuilderOnce({ workdir, prompt, model: FALLBACK_MODEL, effort, timeoutMs });
-    return { ...r, fallback_from: model, model: FALLBACK_MODEL };
+  if (model.includes('/')) return runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs });
+  let last = null;
+  for (const acct of usableAccounts()) {
+    try { return { ...(await runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs, token: acct.token })), account: acct.name }; }
+    catch (e) {
+      if (!isUsageLimit(e)) throw e;
+      last = e; rest(acct.name, e);
+      log('builder.account_rest', { account: acct.name, reason: String(e?.message || e).slice(0, 200) });
+    }
   }
+  if (!config.models.openrouterKey) throw last || new Error('no Claude account usable and no OpenRouter key');
+  log('builder.fallback', { from: model, to: FALLBACK_MODEL, reason: String(last?.message || 'every Claude account is resting').slice(0, 200) });
+  const r = await runClaudeBuilderOnce({ workdir, prompt, model: FALLBACK_MODEL, effort, timeoutMs });
+  return { ...r, fallback_from: model, model: FALLBACK_MODEL };
 }
 
-async function runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs }) {
+async function runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs, token = null }) {
   const t0 = Date.now();
   let productId;
   try { productId = JSON.parse(fs.readFileSync(path.join(workdir, 'product.json'), 'utf8')).product_id; } catch {}
@@ -124,8 +130,9 @@ async function runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs 
   const viaOpenRouter = model.includes('/');
   // Subscription path: only the builder account's token may sign Claude Code in (never an API key or another login).
   if (!viaOpenRouter) {
-    if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) throw new Error('builder needs CLAUDE_CODE_OAUTH_TOKEN (the builder account, from claude setup-token)');
-    Object.assign(env, { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null });
+    const tok = token || process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    if (!tok) throw new Error('builder needs CLAUDE_CODE_OAUTH_TOKEN (the builder account, from claude setup-token)');
+    Object.assign(env, { CLAUDE_CODE_OAUTH_TOKEN: tok, ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null });
   }
   if (viaOpenRouter) {
     // Paid per token from the OpenRouter key, so the owner's daily cap applies before each builder session.

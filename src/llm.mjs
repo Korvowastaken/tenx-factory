@@ -4,6 +4,7 @@
 //   - claude-* names         → Claude Code CLI (subscription; billed $0 per call, tokens recorded)
 //   - gpt-* names            → Codex CLI (subscription; billed $0 per call, tokens recorded)
 // Every call is written to the ledger by the caller with the usage this returns.
+import { usableAccounts, isUsageLimit, rest } from './claudeaccounts.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,7 +66,7 @@ export async function callModel(opts) {
     try { r = await codexCall(opts); }
     catch (e) {
       const sub = process.env.TENX_CODEX_FALLBACK_MODEL ?? 'claude-sonnet-5-5';
-      if (sub && process.env.CLAUDE_CODE_OAUTH_TOKEN) {
+      if (sub && usableAccounts().length) {
         try {
           r = await claudeCall({ ...opts, model: sub, effort: opts.effort || 'medium' });
           log('codex.fallback', { model: opts.model, to: sub, reason: String(e?.message || e).slice(0, 200) });
@@ -164,9 +165,16 @@ async function claudeCall(opts) {
   if (opts.system) args.push('--system-prompt', opts.system);
   if (opts.schema) args.push('--json-schema', JSON.stringify(opts.schema));
   try {
-    if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) throw new ModelUnavailable('no CLAUDE_CODE_OAUTH_TOKEN for the builder account');
-    const r = await runClaude(args, opts.user, opts.timeoutMs || 600000, { cwd: dir, env: { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null } });
-    return { text: r.lastMessage, json: r.structured ?? null, model: opts.model, backend: 'claude-code', usage: r.usage, cost_usd: 0 };
+    const accts = usableAccounts();
+    if (!accts.length) throw new ModelUnavailable('no Claude account usable (none set, or all resting after a usage limit)');
+    let last;
+    for (const a of accts) {
+      try {
+        const r = await runClaude(args, opts.user, opts.timeoutMs || 600000, { cwd: dir, env: { CLAUDE_CODE_OAUTH_TOKEN: a.token, ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null } });
+        return { text: r.lastMessage, json: r.structured ?? null, model: opts.model, backend: 'claude-code', usage: r.usage, cost_usd: 0, account: a.name };
+      } catch (e) { if (!isUsageLimit(e)) throw e; last = e; rest(a.name, e); log('claude.account_rest', { account: a.name }); }
+    }
+    throw last;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
