@@ -168,11 +168,54 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
     doc.dropped.push(...v2.dropped);
   }
   doc.samples = samples; // the fake world uses them to answer an unfixtured search with an empty result
+  // Review the checks against the mold before round 1 judges a build by them, so a wrong check does not cost a
+  // round first (practice-7: two over-strict checks were only retracted after round 2). Runs beside the builder.
+  await reviewChecks({ order, product, mold, doc, toolSchemas, samples }).catch(e => log('review.error', { error: String(e) }));
   if (doc.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: doc.dropped });
   doc.mold_version = mold.mold_version;
   doc.examiner_model = route('examine').model;
   await saveChecks(product.product_id, mold.mold_version, doc);
   return doc;
+}
+
+const REVIEW_SYSTEM = 'You are a second examiner reviewing holdout checks before any app is built. Each check tests an app written from the mold. For each check, keep it if its required calls and values follow from the mold and the Sim Hours facts. Retract it if: its expectation is not implied by the mold; it requires exact wording, a phrase, or an exact count of replies, notes or messages that the mold does not fix; its fixtures leave out data the mold says the app must read; it contradicts itself; or it contradicts the Sim Hours facts (for example a ticket payload whose order_id is not the shop order number the payments tools use). Do not retract a check only because it is hard. Give each reason in at most 25 words. Answer with the JSON object only.';
+
+/** Review new checks against the mold in small batches; retract wrong ones and refill rules left without a check. */
+async function reviewChecks({ order, product, mold, doc, toolSchemas, samples }) {
+  const r = route('examine');
+  const { callModel } = await import('./llm.mjs');
+  let contract = ''; try { contract = fs.readFileSync(path.join(ROOT, 'kit', 'CONTRACT.md'), 'utf8'); } catch {}
+  const live = doc.checks.filter(c => !c.retracted);
+  const verdicts = [];
+  for (let i = 0; i < live.length; i += 6) {
+    const batch = live.slice(i, i + 6).map(({ id, rules, title, world, steps, expect }) => ({ id, rules, title, world, steps, expect }));
+    const res = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: r.harness, model: r.model, note: `review ${batch.map(c => c.id).join(',')}` },
+      async () => {
+        const out = await callModel({
+          model: r.model, effort: r.effort, gateway: gatewayOf(order), maxTokens: 6000, system: REVIEW_SYSTEM,
+          schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
+          user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nSim Hours facts:\n${contract.slice(0, 5000)}\n\nChecks to review:\n${JSON.stringify(batch).slice(0, 16000)}`,
+        });
+        return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
+      }).catch(e => { log('review.batch_error', { error: String(e) }); return {}; });
+    verdicts.push(...(res.json?.verdicts || []));
+  }
+  let retracted = 0;
+  for (const v of verdicts) {
+    const c = doc.checks.find(x => x.id === v.id);
+    if (c && v.keep === false) { c.retracted = true; c.retract_reason = `review: ${v.reason}`; retracted++; }
+  }
+  appendJsonl(`checks/${safeName(product.product_id)}.reviewed.jsonl`, { ts: new Date().toISOString(), run_id: order.run_id, mold_version: mold.mold_version, reviewed: live.length, retracted, verdicts });
+  log('review.done', { product: product.product_id, reviewed: live.length, retracted });
+  if (!retracted) return;
+  // D4: every rule keeps a check; replacements go through the same fixture validation.
+  const missing = uncovered(mold, doc.checks.filter(c => !c.retracted));
+  if (missing.length) {
+    const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
+    const v = validateFixtures(more.checks || [], samples);
+    doc.dropped.push(...v.dropped);
+    addChecks(doc, v.kept);
+  }
 }
 
 /** Ask the examiner to re-read checks the builder failed twice; it may retract a check it got wrong. */
@@ -241,7 +284,11 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
   let effort = null, model = null; // escalation changes both (the model was logged but never used before 2026-12-15)
   let best = null; // the candidate with the fewest failed checks so far
   // Builder attempts per gate loop (practice runs set TENX_MAX_ATTEMPTS lower to save the builder account's usage).
-  const maxAttempts = Math.max(1, Number(process.env.TENX_MAX_ATTEMPTS || 4));
+  let maxAttempts = Math.max(1, Number(process.env.TENX_MAX_ATTEMPTS || 4));
+  // Extra rounds when the last planned round still improved or is close: rounds cost 1-3 min and practice-7 was still
+  // improving when it ran out (6, 24, 25 of 26). At most TENX_EXTRA_ATTEMPTS (default 2) more.
+  const maxExtra = Math.max(0, Number(process.env.TENX_EXTRA_ATTEMPTS ?? 2));
+  let extra = 0, lastFailed = null;
   for (; attempt <= maxAttempts; attempt++) {
     const version = attempt === 1 ? versionBase : `${versionBase}-r${attempt}`;
     const sha = await commitAndPush({ dir, slug: product.slug, message: commitMsg(`${changeNote ? 'Change' : 'Build'} ${version} from mold v${mold.mold_version}`, issue, order) });
@@ -292,6 +339,11 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
         g.feedback = again.feedback; g.record = again.record;
       }
     }
+    if (attempt === maxAttempts && extra < maxExtra && (g.record.failed <= 2 || (lastFailed != null && g.record.failed < lastFailed))) {
+      maxAttempts++; extra++;
+      log('gate.extra_round', { product: product.product_id, version, failed: g.record.failed, last_failed: lastFailed, extra });
+    }
+    lastFailed = g.record.failed;
     if (attempt === maxAttempts) {
       // The release gate stays strict. Checks are retracted and replaced along the way, so an earlier candidate's
       // failed count does not rank it against the final suite: the best earlier candidate is re-tested on the
