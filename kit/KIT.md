@@ -39,6 +39,7 @@ export async function handle(delivery, ctx) {
 - Handle every delivery kind in the mold. Return `rejected` with a reason for an unknown kind.
 - A delivery that waits on something (e.g. an approval) returns `deferred`. When the decision arrives, finish the work.
 - Make every side effect idempotent through `key`, including replies, notes and status changes.
+- World records may name a field differently from the tool description or test data (`delivered_on` for "delivery date", `refunded` for "already refunded"). Records from `ctx.world.call` and `ctx.effect` answer a missing field from the one field with the same meaning, so read the name the description suggests. Never treat a missing date or amount as a reason to hand off before checking the record's other fields.
 
 ## Optional helpers (kit/flow.mjs)
 Use them or write the same logic yourself. They hold no client rules; you pass your own tool names, arguments and keys.
