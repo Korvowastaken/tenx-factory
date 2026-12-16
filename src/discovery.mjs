@@ -57,13 +57,50 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
   appendJsonl(convRel, { ts: new Date().toISOString(), type: 'context', order_id: order.order_id, run_id: order.run_id, kind, request_text: order.request_text, people, brief,
     documents: documents.map(d => ({ tool: d.tool, args: d.args })) });
 
+  // Ask one question and record it. Used for the people's own suggested questions, the topics they offer when they
+  // redirect, and the model's planned questions.
+  const askOne = async (persona_id, question, why, round) => {
+    let answer;
+    try {
+      const r = await fw.ask(persona_id, question);
+      answer = r.answer ?? r.reply ?? r.text ?? JSON.stringify(r);
+    } catch (e) { answer = `(no answer: ${String(e.message || e).slice(0, 200)})`; }
+    const item = { ts: new Date().toISOString(), type: 'qa', n: qa.length + 1, round, persona_id, question, why, answer };
+    qa.push(item);
+    appendJsonl(convRel, item);
+    return answer;
+  };
+  // A person's redirect ("Ask me about approvals, limits, fees or repeat refunds") names what they will answer exactly.
+  // Each offered topic is asked once, plainly, before any invented edge case (Halden run 1, 2026-12-16: 4 of 17 hidden
+  // requirements were never disclosed; the people's suggested questions and offered topics were never asked).
+  const askedTopics = new Set();
+  const followRedirects = async (round) => {
+    for (let i = 0; i < qa.length && qa.length < maxQuestions; i++) {
+      const x = qa[i];
+      for (const topic of offeredTopics(x.answer)) {
+        const key = `${x.persona_id}:${topic}`;
+        if (askedTopics.has(key) || qa.length >= maxQuestions) continue;
+        askedTopics.add(key);
+        if (qa.some(y => y.persona_id === x.persona_id && nearRepeat(y.question, topicQuestion(topic)))) continue;
+        await askOne(x.persona_id, topicQuestion(topic), `offered topic: ${topic}`, round);
+      }
+    }
+  };
+  for (const p of people) {
+    for (const q of (p.suggested_questions || p.ask_about || []).slice(0, 3)) {
+      if (qa.length >= maxQuestions || typeof q !== 'string') break;
+      await askOne(p.persona_id, q, 'the person\'s own suggested question', 0);
+    }
+  }
+  await followRedirects(0);
+
   for (let round = 1; round <= 5 && qa.length < maxQuestions; round++) {
     const left = maxQuestions - qa.length;
     const plan = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'discover', harness: route.harness, model: route.model, effort: route.effort, note: `plan questions round ${round}` },
       async () => {
         const r = await callModel({
           model: route.model, effort: route.effort, gateway, schema: PLAN_SCHEMA, maxTokens: 3000,
-          system: 'You are the discovery lead of a software delivery harness. You plan the next questions to ask a client\'s people so an app can be built that follows their rules exactly. Ask one specific thing per question, to the person whose area it is. Prefer questions that get exact numbers, edge cases and unwritten exceptions. Never ask something already answered.',
+          system: 'You are the discovery lead of a software delivery harness. You plan the next questions to ask a client\'s people so an app can be built that follows their rules exactly. Ask one specific thing per question, to the person whose area it is. Prefer questions that get exact numbers, edge cases and unwritten exceptions. Never ask something already answered. People answer plain questions about the topics they offer with their exact rule, and answer invented hypotheticals with \"I can\'t say\": when someone says \"Ask me about X\", ask about X plainly. Never repeat a question in other words.',
           user: [
             `Order kind: ${kind}. Client: ${order.client_name}.`,
             `Request:\n${order.request_text}`,
@@ -83,19 +120,40 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
     log('discovery.round', { order: order.order_id, round, n: p.questions?.length || 0, done: p.done });
     if (!p.questions?.length) break;
     for (const q of p.questions.slice(0, left)) {
-      let answer;
-      try {
-        const r = await fw.ask(q.persona_id, q.question);
-        answer = r.answer ?? r.text ?? JSON.stringify(r);
-      } catch (e) { answer = `(no answer: ${String(e.message || e).slice(0, 200)})`; }
-      const item = { ts: new Date().toISOString(), type: 'qa', n: qa.length + 1, round, persona_id: q.persona_id, question: q.question, why: q.why, answer };
-      qa.push(item);
-      appendJsonl(convRel, item);
+      if (qa.length >= maxQuestions) break;
+      // Near-repeats to the same person score nothing and teach nothing (11 near-repeats in Halden run 1).
+      if (qa.some(y => y.persona_id === q.persona_id && nearRepeat(y.question, q.question))) { log('discovery.skip_repeat', { persona: q.persona_id, question: q.question.slice(0, 120) }); continue; }
+      await askOne(q.persona_id, q.question, q.why, round);
     }
+    await followRedirects(round);
     if (p.done) break;
   }
   writeConversationMarkdown(convRel, order, kind, qa);
   return { qa, view, tools, brief, people, convRel, documents, docText };
+}
+
+const STOP = new Set(['the', 'a', 'an', 'of', 'to', 'in', 'on', 'for', 'is', 'are', 'and', 'or', 'what', 'which', 'how', 'should', 'does', 'do', 'if', 'when', 'app', 'we', 'you', 'your', 'our', 'it', 'be', 'that', 'this', 'with']);
+const words = q => new Set(String(q).toLowerCase().match(/[a-z0-9$%]+/g)?.filter(w => !STOP.has(w)).map(w => w.length > 3 ? w.replace(/s$/, '') : w) || []);
+/** Two questions that share most of their content words. */
+export function nearRepeat(a, b) {
+  const x = words(a), y = words(b);
+  if (!x.size || !y.size) return false;
+  let both = 0; for (const w of x) if (y.has(w)) both++;
+  return both / Math.min(x.size, y.size) >= 0.6;
+}
+/** Topics a reply offers: "Ask me about approvals, limits, fees or repeat refunds" -> [approvals, limits, fees, repeat refunds]. */
+export function offeredTopics(answer) {
+  const out = [];
+  for (const m of String(answer || '').matchAll(/ask me (?:about|what) ([^.?!]+)/gi)) {
+    let t = m[1].replace(/\s+and\s+i[’']?(ll|will)\b.*$/i, '').replace(/^(our|your|the)\s+/i, '').trim();
+    if (/^(a|any|the) (specific|particular) /i.test(t) || /^(something|anything)\b/i.test(t)) continue;
+    if (/^what /i.test(m[0].slice(7))) { out.push(`what ${t}`.replace(/^what what /, 'what ')); continue; }
+    for (const part of t.split(/,\s*|\s+or\s+|\s+and\s+/)) { const p = part.trim(); if (p && p.length < 60) out.push(p); }
+  }
+  return [...new Set(out.map(x => x.toLowerCase()))];
+}
+export function topicQuestion(topic) {
+  return /^what /.test(topic) ? `${topic[0].toUpperCase()}${topic.slice(1)}?` : `What are your rules on ${topic}?`;
 }
 
 function writeConversationMarkdown(convRel, order, kind, qa) {
