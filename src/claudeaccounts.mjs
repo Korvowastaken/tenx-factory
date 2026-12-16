@@ -9,9 +9,11 @@ export function claudeTokens() {
     .map((t, i) => ({ token: t, name: ['second', 'account-2', 'third', 'account-4'][i] })).filter(x => x.token);
 }
 
-/** The accounts not resting now, in order. */
-export function usableAccounts(now = Date.now()) {
-  return claudeTokens().filter(a => !(resting.get(a.name) > now));
+/** The accounts not resting now, in order; `first` (an account name) moves that account to the front. */
+export function usableAccounts(now = Date.now(), first = null) {
+  const list = claudeTokens().filter(a => !(resting.get(a.name) > now));
+  const i = first ? list.findIndex(a => a.name === first) : -1;
+  return i > 0 ? [list[i], ...list.slice(0, i), ...list.slice(i + 1)] : list;
 }
 
 export const isUsageLimit = e => /hit your .*limit|usage limit|rate.?limit|5-hour limit|weekly limit/i.test(String(e?.message || e));

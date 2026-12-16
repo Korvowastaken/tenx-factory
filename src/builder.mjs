@@ -103,7 +103,8 @@ const FALLBACK_MODEL = process.env.TENX_BUILDER_FALLBACK || 'anthropic/claude-ha
 async function runClaudeBuilder({ workdir, prompt, model, effort, timeoutMs }) {
   if (model.includes('/')) return runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs });
   let last = null;
-  for (const acct of usableAccounts()) {
+  // The builder starts on the owner's chosen account (Robel, 2026-12-16: the third account for the builder).
+  for (const acct of usableAccounts(Date.now(), process.env.TENX_BUILDER_ACCOUNT_FIRST || null)) {
     try { return { ...(await runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs, token: acct.token })), account: acct.name }; }
     catch (e) {
       if (!isUsageLimit(e)) throw e;

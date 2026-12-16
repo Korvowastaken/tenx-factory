@@ -52,8 +52,8 @@ stages:
     why: Same builder as implement, with a time limit.
   reader:          # runtime: customer text → typed JSON, only when deterministic extraction is unsure
     harness: llm-call
-    model: google/gemini-2.5-flash-lite
-    why: Cheapest schema-following model; one bounded call per ambiguous message (DECISIONS.md D3).
+    model: anthropic/claude-haiku-5.5
+    why: Steady schema-following model; Gemini Flash Lite was rate-limited and timed out in Halden run 3 (Robel, 2026-12-16).
 
 sandbox_overrides:   # Final 2: models only through SIMHOURS_MODEL_* (OpenAI- and Anthropic-compatible gateway)
   discover: { model: gateway-openai-default }
