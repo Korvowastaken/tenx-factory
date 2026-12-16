@@ -2,6 +2,7 @@
 // builders (routing.yaml: examine), and stores them where builders cannot read them:
 //   VPS: /srv/tenx-holdouts/<product>/checks.vN.json, owned by the tenx-examiner Unix user, mode 0700.
 //   Builders run in bubblewrap with that path hidden (src/builder.mjs).
+import { moneyUnitFromText } from './moneyunit.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -91,7 +92,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
   if (process.env.TENX_EXAMINER_MODEL) route.model = process.env.TENX_EXAMINER_MODEL;
   const moldYaml = YAML.stringify(mold);
   // Same detection as src/build.mjs moneyUnitOf: fixtures and expected amounts must use the world's unit.
-  const moneyUnit = process.env.TENX_MONEY_UNIT || (/\bcents\b/i.test(JSON.stringify(toolSchemas)) ? 'cents' : 'dollars');
+  const moneyUnit = moneyUnitFromText(JSON.stringify(toolSchemas));
   let contractNotes = '';
   try { contractNotes = fs.readFileSync(path.join(ROOT, 'kit', 'CONTRACT.md'), 'utf8'); } catch {}
   const ruleIds = (mold.rules || []).map(r => r.id);

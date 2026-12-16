@@ -1,6 +1,7 @@
 // The stage loop. New product: discover → mold → analyse → (examine ‖ implement) → gate → release → deploy.
 // Change order: discover (short) → mold vN+1 → params-only? compile : implement → examine → gate → blue-green → report.
 // Every stage run is ledgered (src/ledger.mjs); every commit names its issue and the run.
+import { moneyUnitFromText } from './moneyunit.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -72,11 +73,9 @@ function moldFiles(dir, mold, yaml) {
  * (Factory contract guide). TENX_MONEY_UNIT overrides. Default dollars.
  */
 export function moneyUnitOf(dir) {
-  if (process.env.TENX_MONEY_UNIT) return process.env.TENX_MONEY_UNIT;
   let text = '';
   try { text = fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'); } catch {}
-  // Sim Hours' contract check says "Minor units." instead of cents (live run, 2026-12-16).
-  return /\b(in|us|integer)\s+cents\b|amounts?\s+(are\s+)?(in\s+)?cents|\bcents\b|minor[\s_-]+units?/i.test(text) ? 'cents' : 'dollars';
+  return moneyUnitFromText(text);
 }
 
 const commitMsg = (text, issue, order) => `${text} (#${issue}, run ${order.run_id}, order ${order.order_id})`;
