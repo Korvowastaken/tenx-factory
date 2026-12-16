@@ -45,7 +45,8 @@ function seedWorkspace(dir, product) {
   fs.writeFileSync(path.join(dir, 'product.json'), JSON.stringify({ product_id: product.product_id, client: product.client_name, harness: config.repoUrl }, null, 2) + '\n');
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: product.slug, private: true, type: 'module', scripts: { start: 'node kit/server.mjs', test: 'node --test tests/' },
     dependencies: { '@modelcontextprotocol/sdk': '^1.32.2' } }, null, 2) + '\n');
-  fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
+  // No trailing slash: "node_modules/" matches only folders, and the shared node_modules is a symlink.
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n');
   if (!fs.existsSync(path.join(dir, 'README.md'))) fs.writeFileSync(path.join(dir, 'README.md'),
     `# ${product.client_name}: app built by tenx-factory\n\nThis repository was created and is written by the delivery harness [tenx-factory](${config.repoUrl}). No person writes its code.\n\n- \`mold/\` is the versioned specification. Each mold cites the conversation that produced it.\n- \`app/logic.mjs\` is the product logic, written by the builder agent. \`app/policy.json\` holds the parameters compiled from the mold.\n- \`kit/\` is the harness's runtime kit (see \`kit/KIT.md\`).\n- Each commit names its issue and the Sim Hours run that made it.\n`);
   if (!fs.existsSync(path.join(dir, 'node_modules'))) fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
@@ -391,6 +392,8 @@ async function deployVersion({ order, product, dir, version, sha }) {
   // Export exactly the released commit.
   const { execFileSync } = await import('node:child_process');
   execFileSync('sh', ['-c', `git -C "${dir}" archive ${sha} | tar -x -C "${appDir}"`]);
+  // An older repo may carry a committed node_modules link: replace it with the harness's own.
+  fs.rmSync(path.join(appDir, 'node_modules'), { recursive: true, force: true });
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(appDir, 'node_modules'));
   const world = typeof order.world_json === 'string' ? JSON.parse(order.world_json) : order.world;
   await startVersion({ productId: product.product_id, version, dir: appDir, commitSha: sha, orderId: order.order_id,
