@@ -45,6 +45,13 @@ export const orders = {
       'queued', 'queued', 'accepted', null, t, t);
     return this.get(o.order_id);
   },
+  /** Update an order only while its id still belongs to the same run (Sim Hours reuses order ids across runs). */
+  updateRun(order, fields) {
+    const keys = Object.keys(fields);
+    if (!keys.length) return;
+    db.prepare(`UPDATE orders SET ${keys.map(k => `${k}=?`).join(',')}, updated_at=? WHERE order_id=? AND COALESCE(run_id,'')=COALESCE(?,'')`)
+      .run(...keys.map(k => fields[k]), now(), order.order_id, order.run_id ?? null);
+  },
   update(id, fields) {
     const keys = Object.keys(fields);
     if (!keys.length) return;

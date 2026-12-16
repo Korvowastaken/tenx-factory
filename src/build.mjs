@@ -25,7 +25,10 @@ import { assertBudget } from './guards.mjs';
 import { log } from './log.mjs';
 
 const setState = (order, state, stageName, note) => {
-  orders.update(order.order_id, { state, stage: stageName, note: note ?? '' });
+  // A newer run that reused this order id supersedes this one: stop its work here (live contract check, 2026-12-16).
+  const cur = orders.get(order.order_id);
+  if (cur && (cur.run_id ?? null) !== (order.run_id ?? null)) throw new Error(`order ${order.order_id} of run ${order.run_id} was superseded by run ${cur.run_id}`);
+  orders.updateRun(order, { state, stage: stageName, note: note ?? '' });
   log('order.state', { order: order.order_id, state, stage: stageName, note });
 };
 const route = name => { const r = loadRouting(); return { ...r.stages[name], ...(config.sandbox ? r.sandbox_overrides[name] || {} : {}) }; };
@@ -513,7 +516,7 @@ export async function runNewProduct(order) {
     ...(config.publicUrl ? { webhook_url: `${config.publicUrl}/hooks/${encodeURIComponent(productId)}`, endpoints: { health: `${config.publicUrl}/healthz` } } : {}),
     notes: `Built by tenx-factory from mold v${moldVersion} (${(mold.rules || []).length} rules). Gate: ${res.gate.passed}/${res.gate.total} holdout checks passed, money checks x3.` };
   await fw.markBuildComplete(order.order_id, release);
-  orders.update(order.order_id, { release_json: JSON.stringify(release) });
+  orders.updateRun(order, { release_json: JSON.stringify(release) });
   setState(order, 'live', 'live', `version ${res.version} live`);
   // Mutation testing runs after go-live, off the critical path.
   mutationRun({ product: products.get(productId), version: res.version, appDir: dir, moldVersion, order }).catch(e => log('mutation.error', { error: String(e) }));
@@ -566,7 +569,7 @@ export async function runChange(order) {
   recordRelease({ order, product, version: res.version, sha: res.sha, kind: 'change', gateRecord: res.gate, switchInfo: sw });
   await fw.reportChangeLive(order.order_id, res.version, res.sha);
   const release = { product_id: product.product_id, version: res.version, repo_url: product.repo_url, commit_sha: res.sha, notes: `Change ${order.order_id}: mold v${moldVersion}; ${diff.parametersOnly ? 'parameters only' : 'logic changed'}; gate ${res.gate.passed}/${res.gate.total}.` };
-  orders.update(order.order_id, { release_json: JSON.stringify(release) });
+  orders.updateRun(order, { release_json: JSON.stringify(release) });
   await closeIssue({ slug, number: iChange.number, comment: `Live as ${res.version} (${res.sha}); switched from ${sw.from}.` });
   setState(order, 'live', 'live', `change live as ${res.version}`);
 }

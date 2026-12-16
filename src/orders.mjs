@@ -18,7 +18,10 @@ export async function submitOrder(args) {
   // Sim Hours reuses order ids across runs ("check-order-1" in every contract check, 2026-12-16): the same id from
   // another run is a new order. The old one is kept as <order_id>@<its run_id>.
   if (existing && args.run_id && existing.run_id && existing.run_id !== args.run_id) {
-    orders.rename(existing.order_id, `${existing.order_id}@${existing.run_id}`);
+    const kept = `${existing.order_id}@${existing.run_id}`;
+    orders.rename(existing.order_id, kept);
+    // Its build, if still going, stops at its next state change; never resume it after a restart.
+    if (!['live', 'failed'].includes(existing.state)) orders.update(kept, { state: 'failed', note: `superseded by run ${args.run_id}` });
     log('order.id_reused', { order: args.order_id, old_run: existing.run_id, run: args.run_id });
     existing = null;
   }
@@ -65,7 +68,7 @@ async function pump() {
     if (o.kind === 'change') await runChange(o); else await runNewProduct(o);
   } catch (e) {
     const note = e instanceof BudgetExceeded ? `stopped: ${e.message}` : `failed: ${String(e?.message || e).slice(0, 300)}`;
-    orders.update(id, { state: 'failed', note });
+    orders.updateRun(o, { state: 'failed', note });
     log('order.failed', { order: id, error: String(e?.stack || e).slice(0, 1500) });
   } finally {
     running = false;
