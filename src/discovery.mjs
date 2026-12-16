@@ -86,7 +86,8 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
       }
     }
   };
-  for (const p of people) {
+  // Only for a new product: on a change the six questions belong to the change (Sol, run 2: all six went to opening questions).
+  for (const p of kind === 'new_product' ? people : []) {
     for (const q of (p.suggested_questions || p.ask_about || []).slice(0, 3)) {
       if (qa.length >= maxQuestions || typeof q !== 'string') break;
       await askOne(p.persona_id, q, 'the person\'s own suggested question', 0);
@@ -94,7 +95,7 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
   }
   await followRedirects(0);
 
-  for (let round = 1; round <= 5 && qa.length < maxQuestions; round++) {
+  for (let round = 1; round <= 10 && qa.length < maxQuestions; round++) {
     const left = maxQuestions - qa.length;
     const plan = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'discover', harness: route.harness, model: route.model, effort: route.effort, note: `plan questions round ${round}` },
       async () => {
@@ -111,7 +112,7 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
             `Systems (tools) in the world:\n${toolList.slice(0, 4000)}`,
             `Checklist of areas to cover:${CHECKLIST}`,
             qa.length ? `Questions asked so far, with answers:\n${qa.map((x, i) => `Q${i + 1} [${x.persona_id}] ${x.question}\nA: ${x.answer}`).join('\n')}` : 'No questions asked yet.',
-            `Plan up to ${Math.min(12, left)} next questions (each under 400 characters). Set done=true with no questions when you know enough to build (every checklist area answered or clearly not applicable).`,
+            `Plan up to ${Math.min(6, left)} next questions (each under 400 characters). Set done=true with no questions when you know enough to build (every checklist area answered or clearly not applicable).`,
           ].filter(Boolean).join('\n\n'),
         });
         return { ...r, outcome: r.json ? 'ok' : 'unparsed', plan: r.json };

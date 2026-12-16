@@ -27,7 +27,7 @@ export function looseMatch(want, got) {
 
 const emptied = v => Array.isArray(v) ? [] : (v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, emptied(x)])) : v);
 
-export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = null } = {}) {
+export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = null, toolSchemas = null } = {}) {
   const calls = [];       // every call as made
   const effective = [];   // calls that changed something (first use of an idempotency key)
   const seenKeys = new Map();
@@ -47,6 +47,12 @@ export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = n
 
   async function callOnce(tool, args = {}) {
     calls.push({ tool, args });
+    // Like the live world: a tool whose schema forbids extra properties refuses unknown arguments as invalid_args.
+    const sch = toolSchemas?.[tool];
+    if (sch && sch.additionalProperties === false && sch.properties) {
+      const extra = Object.keys(args || {}).filter(k => !(k in sch.properties));
+      if (extra.length) throw new FakeWorldError(tool, `{"ok":false,"error":{"code":"invalid_args","message":"${tool}: check arguments (${extra.join(', ')})"}}`, false);
+    }
     const list = fixtures[tool] || [];
     // The first matching fixture wins, except an error fixture whose fail_times are used up: then the next one does.
     const failKey = f => `${tool}|${list.indexOf(f)}`;

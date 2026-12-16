@@ -25,9 +25,14 @@ function subst(v, vars) {
   return v;
 }
 
+// The world's own tool schemas, so the fake refuses arguments the live tools refuse (Halden run 2, 2026-12-16: every
+// live helpdesk_get_ticket failed on an idempotency_key the fake world had accepted).
+let toolSchemas = null;
+try { toolSchemas = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(appDir, 'docs', 'world-tools.json'), 'utf8')).map(t => [t.name, t.input || t.inputSchema])); } catch {}
+
 async function runOnce(check, trial) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), `chk-${check.id}-`));
-  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [], samples: checksDoc.samples || null });
+  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [], samples: checksDoc.samples || null, toolSchemas });
   const logic = await import(pathToFileURL(path.join(appDir, 'app', 'logic.mjs')).href + `?t=${check.id}-${trial}`);
   const rt = createRuntime({ productId: 'check', version: 'candidate', policy, logic, world, stateDir, killFile: null });
   const vars = {};

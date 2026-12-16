@@ -28,3 +28,11 @@ test('release with gaps only for missed actions with no money moved', () => {
   assert.equal(releasableWithGaps(rec([{ ...miss, problems: ['expected 1 effective payments_refund call(s) matching {"amount":7200}, saw 0'], what_the_app_did: [{ tool: 'payments_refund' }] }])), false);
   assert.equal(releasableWithGaps(rec([{ ...miss, problems: ['step 2: status rejected, expected handled|deferred'] }])), false);
 });
+
+test('the fake world refuses arguments a tool schema forbids, like the live world', async () => {
+  const { createFakeWorld } = await import('../src/examiner/fakeworld.mjs');
+  const w = createFakeWorld({ get_ticket: [{ when: { ticket_id: 'T1' }, result: { id: 'T1' } }] },
+    { toolSchemas: { get_ticket: { type: 'object', properties: { ticket_id: { type: 'string' } }, additionalProperties: false } } });
+  await assert.rejects(w.call('get_ticket', { ticket_id: 'T1', idempotency_key: 'k' }), /invalid_args/);
+  assert.deepEqual(await w.call('get_ticket', { ticket_id: 'T1' }), { id: 'T1' });
+});
