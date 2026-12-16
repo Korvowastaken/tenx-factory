@@ -59,9 +59,21 @@ export async function callModel(opts) {
   } else if (opts.model.startsWith('claude')) {
     r = await claudeCall(opts);
   } else {
-    // Codex (subscription) first; if it refuses (owner's usage cap, limit, error), the same model on OpenRouter.
+    // Codex (subscription) first; if it refuses (owner's usage cap, limit, error), Claude on the builder's
+    // subscription, then the same model on OpenRouter. Claude comes before OpenRouter because the OpenRouter cap is
+    // $3 a day and one build with Sol there costs about $2 (practice-11, 2026-12-16, Codex weekly window near its cap).
     try { r = await codexCall(opts); }
     catch (e) {
+      const sub = process.env.TENX_CODEX_FALLBACK_MODEL ?? 'claude-sonnet-5-5';
+      if (sub && process.env.CLAUDE_CODE_OAUTH_TOKEN) {
+        try {
+          r = await claudeCall({ ...opts, model: sub, effort: opts.effort || 'medium' });
+          log('codex.fallback', { model: opts.model, to: sub, reason: String(e?.message || e).slice(0, 200) });
+          r.duration_ms = Date.now() - t0;
+          if (opts.schema) r.json = r.json || parseJson(r.text);
+          return r;
+        } catch (e2) { log('codex.fallback_failed', { to: sub, reason: String(e2?.message || e2).slice(0, 200) }); }
+      }
       if (!config.models.openrouterKey || !(await openrouterAllowed(0.5))) throw e;
       log('codex.fallback', { model: opts.model, reason: String(e?.message || e).slice(0, 200) });
       r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, `openai/${opts.model}`, opts, 'openrouter');
