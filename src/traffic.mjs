@@ -10,20 +10,24 @@ import { appendJsonl, safeName } from './records.mjs';
 import { isKilled } from './guards.mjs';
 import { log } from './log.mjs';
 
-const inFlight = new Map(); // request_id → Promise<result>
+const inFlight = new Map(); // delivery key → Promise<result>
+// Sim Hours reuses request ids across runs ("CK-1" in every contract check, 2026-12-16): a repeat is the same
+// request id for the same product. Each run has its own product, so a new run's CK-1 is a new request.
+const keyOf = (product_id, request_id) => (product_id ? `${product_id}/${request_id}` : String(request_id));
 
 function stored(row) {
-  return { request_id: row.request_id, status: row.status, served_by_version: row.served_by_version || '', summary: row.summary || '' };
+  return { request_id: row.request_id.includes('/') ? row.request_id.slice(row.request_id.indexOf('/') + 1) : row.request_id, status: row.status, served_by_version: row.served_by_version || '', summary: row.summary || '' };
 }
 
 export async function deliver(args) {
   const { product_id, request_id, kind } = args;
-  const prev = deliveries.get(request_id);
-  if (prev && prev.status !== 'in_flight') { deliveries.bumpAttempts(request_id); log('traffic.repeat', { request_id }); return stored(prev); }
-  if (inFlight.has(request_id)) { deliveries.bumpAttempts(request_id); log('traffic.repeat_inflight', { request_id }); return inFlight.get(request_id); }
+  const key = keyOf(product_id, request_id);
+  const prev = deliveries.get(key);
+  if (prev && prev.status !== 'in_flight') { deliveries.bumpAttempts(key); log('traffic.repeat', { request_id }); return stored(prev); }
+  if (inFlight.has(key)) { deliveries.bumpAttempts(key); log('traffic.repeat_inflight', { request_id }); return inFlight.get(key); }
 
-  const p = handle(args).finally(() => inFlight.delete(request_id));
-  inFlight.set(request_id, p);
+  const p = handle(args).finally(() => inFlight.delete(key));
+  inFlight.set(key, p);
   return p;
 }
 
@@ -31,12 +35,13 @@ async function handle(args) {
   const { product_id, request_id, kind, virtual_now, payload } = args;
   const t0 = Date.now();
   const product = products.get(product_id);
-  deliveries.insert({ request_id, product_id, run_id: product?.run_id, kind, virtual_now, payload });
+  const key = keyOf(product_id, request_id);
+  deliveries.insert({ request_id: key, product_id, run_id: product?.run_id, kind, virtual_now, payload });
 
   const finish = r => {
     const result = { request_id, status: r.status, served_by_version: r.served_by_version || '', summary: r.summary || '' };
     const latency_ms = Date.now() - t0;
-    deliveries.finish(request_id, { ...result, latency_ms });
+    deliveries.finish(key, { ...result, latency_ms });
     appendJsonl(`deliveries/${safeName(product?.run_id || 'no-run')}.jsonl`, {
       request_id, product_id, kind, virtual_now, status: result.status, served_by_version: result.served_by_version,
       received_at: new Date(t0).toISOString(), answered_at: new Date().toISOString(), latency_ms, summary: result.summary,
