@@ -173,7 +173,7 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
   doc.samples = samples; // the fake world uses them to answer an unfixtured search with an empty result
   // Review the checks against the mold before round 1 judges a build by them, so a wrong check does not cost a
   // round first (practice-7: two over-strict checks were only retracted after round 2). Runs beside the builder.
-  await reviewChecks({ order, product, mold, doc, toolSchemas, samples }).catch(e => log('review.error', { error: String(e) }));
+  await reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples }).catch(e => log('review.error', { error: String(e) }));
   if (doc.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: doc.dropped });
   doc.mold_version = mold.mold_version;
   doc.examiner_model = route('examine').model;
@@ -183,11 +183,23 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
 
 const REVIEW_SYSTEM = 'You are a second examiner reviewing holdout checks before any app is built. Each check tests an app written from the mold. For each check, keep it if its required calls and values follow from the mold and the Sim Hours facts. The harness already loosens reply, note and message counts to at least one and keeps only rule ids and the sign-off in text checks, so do not retract a check for wording, reply counts or the number of notes. Judge its core: which money moves and how much, approvals, whether the case is handed to a person or closed, and which order and customer. Retract it only if: that core is not implied by the mold; a helpdesk status value it requires is not one the status tool accepts; its fixtures leave out data the mold says the app must read; it contradicts itself; or it contradicts the Sim Hours facts (for example a ticket payload whose order_id is not the shop order number the payments tools use). Do not retract a check only because it is hard. Give each reason in at most 25 words. Answer with the JSON object only.';
 
+/**
+ * Facts a judge of checks needs besides the mold: the values each tool argument allows and the Sim Hours notes.
+ * Practice-9: without them the appeal withdrew nine right checks because the mold never names the "solved" status.
+ */
+function worldFacts(dir) {
+  let tools = []; try { tools = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8')); } catch {}
+  const allowed = tools.flatMap(t => Object.entries(t.input?.properties || {}).filter(([, p]) => p.enum)
+    .map(([k, p]) => `- ${t.name}.${k}: one of ${p.enum.map(v => JSON.stringify(v)).join(', ')}`));
+  let contract = ''; try { contract = fs.readFileSync(path.join(ROOT, 'kit', 'CONTRACT.md'), 'utf8'); } catch {}
+  return `Allowed tool argument values (the world rejects any other; a check using one of these is right even when the mold does not name it):\n${allowed.join('\n') || '- none listed'}\n\nSim Hours facts:\n${contract.slice(0, 5000)}`;
+}
+
 /** Review new checks against the mold in small batches; retract wrong ones and refill rules left without a check. */
-async function reviewChecks({ order, product, mold, doc, toolSchemas, samples }) {
+async function reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples }) {
   const r = route('examine');
   const { callModel } = await import('./llm.mjs');
-  let contract = ''; try { contract = fs.readFileSync(path.join(ROOT, 'kit', 'CONTRACT.md'), 'utf8'); } catch {}
+  const facts = worldFacts(dir);
   const live = doc.checks.filter(c => !c.retracted);
   const verdicts = [];
   for (let i = 0; i < live.length; i += 6) {
@@ -197,7 +209,7 @@ async function reviewChecks({ order, product, mold, doc, toolSchemas, samples })
         const out = await callModel({
           model: r.model, effort: r.effort, gateway: gatewayOf(order), maxTokens: 6000, system: REVIEW_SYSTEM,
           schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
-          user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nSim Hours facts:\n${contract.slice(0, 5000)}\n\nChecks to review:\n${JSON.stringify(batch).slice(0, 16000)}`,
+          user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\n${facts}\n\nChecks to review:\n${JSON.stringify(batch).slice(0, 16000)}`,
         });
         return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
       }).catch(e => { log('review.batch_error', { error: String(e) }); return {}; });
@@ -222,9 +234,10 @@ async function reviewChecks({ order, product, mold, doc, toolSchemas, samples })
 }
 
 /** Ask the examiner to re-read checks the builder failed twice; it may retract a check it got wrong. */
-async function appeal({ order, product, mold, checksDoc, failing }) {
+async function appeal({ order, product, mold, dir, checksDoc, failing }) {
   const r = route('examine');
   const { callModel } = await import('./llm.mjs');
+  const facts = worldFacts(dir);
   // Small batches with short reasons: one call for all failing checks ran past DeepSeek's reply limit twice
   // (4000, then 16000 tokens; practice-1 and practice-5, 2026-12-15) and no verdict could be read.
   const verdicts = [];
@@ -235,8 +248,8 @@ async function appeal({ order, product, mold, checksDoc, failing }) {
         const out = await callModel({
           model: r.model, effort: r.effort, gateway: gatewayOf(order), maxTokens: 6000,
           schema: { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, keep: { type: 'boolean' }, reason: { type: 'string' } } } } } },
-          system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold, OR its fixtures leave out data the mold says the app must read (then the app is right to hand off, and the check must be retracted so it can be rewritten). Also retract a check that contradicts itself, e.g. it says no money may move but expects a completed refund, or it fixes an exact count of notes or messages the mold does not fix. Give each reason in at most 25 words. Answer with the JSON object only.',
-          user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\nFailed checks, with what the app did and why each failed:\n${JSON.stringify(batch).slice(0, 12000)}`,
+          system: 'You are the examiner reviewing your own checks. An app failed these checks repeatedly. For each, decide whether the CHECK is right under the mold (keep) or whether its expectation does not follow from the mold (retract). Be strict: keep a check unless its expected values or required calls are not implied by the mold, OR its fixtures leave out data the mold says the app must read (then the app is right to hand off, and the check must be retracted so it can be rewritten). Also retract a check that contradicts itself, e.g. it says no money may move but expects a completed refund, or it fixes an exact count of notes or messages the mold does not fix. Never retract a check for using a tool argument value from the allowed list, or a channel name without its leading #, or because the mold leaves such a value to configuration: the world fixes it. Give each reason in at most 25 words. Answer with the JSON object only.',
+          user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\n${facts}\n\nFailed checks, with what the app did and why each failed:\n${JSON.stringify(batch).slice(0, 12000)}`,
         });
         return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
       });
@@ -323,7 +336,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       // why_it_failed comes from the gate record (it holds expectations, so it is never shown to the builder).
       const failing = g.feedback.map(f => ({ id: f.check, ...checksDoc.checks.find(c => c.id === f.check), app_did: f.what_the_app_did,
         why_it_failed: (g.record.results.find(x => x.id === f.check) || {}).problems }));
-      const n = await appeal({ order, product, mold, checksDoc, failing }).catch(e => { log('appeal.error', { error: String(e) }); return 0; });
+      const n = await appeal({ order, product, mold, dir, checksDoc, failing }).catch(e => { log('appeal.error', { error: String(e) }); return 0; });
       if (n) {
         // D4: a retracted check must not leave a rule without a check; the examiner replaces it first.
         const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted));
