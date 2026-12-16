@@ -108,3 +108,15 @@ Robel's choices for the run against the real Sim Hours world, after practice run
 **Later the same evening:**
 - Discovery now also reads the client's written policy pages with read-only tools (`src/documents.mjs`). The Halden Trail world lists a "Policy pages" system, and the interview alone could miss what is written there.
 - A world webhook counts as received only once the live app has taken it. Before, a webhook that arrived while no version was live was answered 200 and the decision was lost.
+
+## D8. What the builder may know before round 1 (Wed 2026-12-16 ~06:35 UTC)
+
+**Situation.** In practice-7, round 1 passed 6 of 28 checks, then 24, 25 and 25 of 26. Robel asked whether the builder should be told which situations the checks test, so round 1 is not wasted. Put to Sol (Codex `gpt-6.2-sol`, medium) with the options:
+- (a) no change;
+- (b) each check's title, rules and hint before round 1, all treated as disclosed (D6) and replaced before release;
+- (c) a coverage list by rule and situation type (no ids, values or expected calls);
+- (d) something else.
+
+**Sol: (d).** Before round 1, give the builder a guide made only from the mold and the contract, by something that never sees the checks. Keep the examiner's coverage private, and keep D6 and the 100% gate. Even (c) tells the builder which branches the examiner picked; for a narrow rule a phrase like "approval decision sent twice" reveals most of the check, and a grader could question the holdouts' independence. Practice-7 showed little evidence that revealing situations would save a round: its round-1 failures came from one misunderstood field and its last failure from a kit gap, both since fixed.
+
+**Implemented** as plain code, no model (`src/guide.mjs`): per rule, the boundaries of its numeric parameters (day N and N+1, exactly at a limit and one cent above), then approvals, money replays, delivery kinds, failures and customer text. It goes into every builder prompt. Also from this run: the checks are reviewed against the mold before round 1 (`reviewChecks`), and up to two extra rounds are allowed while the build improves or is within two checks of passing.

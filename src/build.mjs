@@ -14,6 +14,7 @@ import { examine, saveChecks, uncovered, readHoldout, holdoutFile, validateFixtu
 import { gate, mutationRun } from './gate.mjs';
 import { runBuilder } from './builder.mjs';
 import { probeWorld } from './probe.mjs';
+import { builderGuide } from './guide.mjs';
 import { createProductRepo, openIssue, closeIssue, commitAndPush, commitOnRemote, git } from './repo.mjs';
 import { startVersion, promote, liveTarget } from './deploy.mjs';
 import { stage, ledger } from './ledger.mjs';
@@ -141,6 +142,7 @@ async function implement({ order, product, dir, issue, mold, feedback = null, at
         feedback ? `## What the independent checks found wrong in your last version\nYou will not see the checks themselves. Fix the logic so the required behaviour holds in general, not just for these cases.\n${feedbackBrief(feedback, mold)}` : '',
         notes ? `## Your notes from the last round\n${notes.slice(0, 2500)}` : '',
         `## The specification (mold/${moldFile})\napp/policy.json holds its parameters (compiled; do not edit it; read them by name from ctx.policy.parameters).\n\`\`\`yaml\n${read(`mold/${moldFile}`).slice(0, 30000)}\n\`\`\``,
+        `## Edge cases the specification implies (made from the mold alone, not from the checks; cover each in code and in your own tests)\n${builderGuide(mold).join('\n')}`,
         `## The runtime kit (kit/KIT.md)\n${read('kit/KIT.md').slice(0, 14000)}`,
         `## Sim Hours facts (kit/CONTRACT.md). This world's money unit: ${moneyUnitOf(dir)}\n${read('kit/CONTRACT.md').slice(0, 6000)}`,
         `## The client's systems (docs/world.md, probed from the practice copy)\n${read('docs/world.md').slice(0, 12000)}`,
