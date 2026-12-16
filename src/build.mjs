@@ -499,7 +499,9 @@ export async function runNewProduct(order) {
   ]);
 
   const versionBase = `1.${moldVersion}.0`;
-  const res = await gateLoop({ order, product, dir, mold, checksDoc, issue: iBuild.number, versionBase });
+  // An operator can release a named candidate the gate blocked (checkpoint `release`: {version, sha, gate}).
+  const res = ck.release ? { ...ck.release, failed: false } : await gateLoop({ order, product, dir, mold, checksDoc, issue: iBuild.number, versionBase });
+  if (ck.release) log('build.operator_release', { order: order.order_id, version: res.version, sha: res.sha });
   if (res.failed) throw new Error(`gate blocked every candidate (last ${res.gate.passed}/${res.gate.total})`);
 
   setState(order, 'deploying', 'deploy', `starting ${res.version}`);
