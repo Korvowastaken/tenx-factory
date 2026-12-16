@@ -93,7 +93,7 @@ export async function probeWorld({ fw, tools, dir }) {
     const req = new Set(t.inputSchema?.required || []);
     lines.push(`## ${t.name}${writes.includes(t) ? ' (changes something)' : ''}`);
     if (t.description) lines.push(t.description.replace(/\s+/g, ' ').slice(0, 400));
-    lines.push(`Arguments: ${Object.entries(props).filter(([k]) => k !== 'idempotency_key').map(([k, p]) => `${k}${req.has(k) ? '' : '?'}: ${[].concat(p.type || 'any').join('|')}`).join(', ') || 'none'}`);
+    lines.push(`Arguments: ${Object.entries(props).filter(([k]) => k !== 'idempotency_key').map(([k, p]) => `${k}${req.has(k) ? '' : '?'}: ${p.enum ? `one of ${p.enum.map(v => JSON.stringify(v)).join(' | ')}` : [].concat(p.type || 'any').join('|')}`).join(', ') || 'none'}`);
     if (s.result !== undefined) lines.push(`Result shape: \`${JSON.stringify(shapeOf(s.result)).slice(0, 700)}\``);
     if (s.error) lines.push(`Error seen: \`${s.error.slice(0, 200)}\``);
     lines.push('');
