@@ -35,6 +35,8 @@ export function kvSet(k, v) {
 
 export const orders = {
   get: id => db.prepare('SELECT * FROM orders WHERE order_id=?').get(id),
+  /** Keep an older order under another id, so its order_id can start a new order. */
+  rename: (id, newId) => db.prepare('UPDATE orders SET order_id=? WHERE order_id=?').run(newId, id),
   insert(o) {
     const t = now();
     db.prepare(`INSERT OR IGNORE INTO orders (order_id,run_id,kind,product_id,client_name,request_text,world_json,virtual_now,model_gateway_json,state,stage,note,release_json,created_at,updated_at)

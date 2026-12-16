@@ -14,7 +14,14 @@ const acceptedMessage = kind => kind === 'change' ? 'change accepted; building i
 const isUrl = s => { try { return /^https?:$/.test(new URL(String(s)).protocol); } catch { return false; } };
 
 export async function submitOrder(args) {
-  const existing = orders.get(args.order_id);
+  let existing = orders.get(args.order_id);
+  // Sim Hours reuses order ids across runs ("check-order-1" in every contract check, 2026-12-16): the same id from
+  // another run is a new order. The old one is kept as <order_id>@<its run_id>.
+  if (existing && args.run_id && existing.run_id && existing.run_id !== args.run_id) {
+    orders.rename(existing.order_id, `${existing.order_id}@${existing.run_id}`);
+    log('order.id_reused', { order: args.order_id, old_run: existing.run_id, run: args.run_id });
+    existing = null;
+  }
   if (existing) return { accepted: true, product_id: existing.product_id, message: acceptedMessage(existing.kind) };
   const kind = args.kind === 'change' ? 'change' : 'new_product';
   if (kind === 'change' && !products.get(args.product_id || '')) {
