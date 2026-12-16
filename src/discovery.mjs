@@ -51,7 +51,9 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
 
   const convRel = `conversations/${safeName(product.product_id)}/${safeName(order.order_id)}.jsonl`;
   const qa = [];
-  const people = view.people || view.personas || view.persons || [];
+  // Sim Hours lists them as personas {id, display_name, role, suggested_questions} (live contract check, 2026-12-16).
+  const people = (view.people || view.personas || view.persons || []).map(p => ({ ...p, persona_id: p.persona_id ?? p.id,
+    name: p.name ?? p.display_name, ask_about: p.ask_about ?? (p.suggested_questions?.length ? p.suggested_questions : undefined) }));
   appendJsonl(convRel, { ts: new Date().toISOString(), type: 'context', order_id: order.order_id, run_id: order.run_id, kind, request_text: order.request_text, people, brief,
     documents: documents.map(d => ({ tool: d.tool, args: d.args })) });
 
