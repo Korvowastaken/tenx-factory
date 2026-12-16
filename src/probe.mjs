@@ -96,6 +96,9 @@ export async function probeWorld({ fw, tools, dir }) {
     lines.push(`Arguments: ${Object.entries(props).filter(([k]) => k !== 'idempotency_key').map(([k, p]) => `${k}${req.has(k) ? '' : '?'}: ${p.enum ? `one of ${p.enum.map(v => JSON.stringify(v)).join(' | ')}` : [].concat(p.type || 'any').join('|')}`).join(', ') || 'none'}`);
     if (s.result !== undefined) lines.push(`Result shape: \`${JSON.stringify(shapeOf(s.result)).slice(0, 700)}\``);
     if (s.error) lines.push(`Error seen: \`${s.error.slice(0, 200)}\``);
+    // Halden run 1 (2026-12-16): the practice copy had no orders, fixtures guessed `lines: [...]` and the live world sent
+    // {order: {lines: {L1: {...}}}}. Say plainly when nobody has seen the shape.
+    if (s.result === undefined && !writes.includes(t)) lines.push('Result shape: NOT SEEN (the practice copy had no record). The live world may wrap the record in its noun (`{order: {...}}`) and key collections by id (`{L1: {line_id: "L1", ...}}`) instead of a list. Read it only through `ctx.world.call`, which accepts both: wrapped or not, lists or id-keyed objects read as arrays.');
     lines.push('');
   }
   fs.writeFileSync(path.join(dir, 'docs', 'world.md'), lines.join('\n'));
