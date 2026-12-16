@@ -312,6 +312,9 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
     setState(order, 'testing', 'evaluate', `gate on ${version} (${sha.slice(0, 7)})`);
     const g = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'evaluate', harness: 'deterministic', model: null, issue },
       async () => { const x = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order }); return { ...x, outcome: x.pass ? 'release' : 'block', commit: sha, note: `${x.record.passed}/${x.record.total} checks` }; });
+    // No live checks means nothing the builder can fix: stop instead of spending rounds on "0 failed behaviours"
+    // (live factory-contract-check, 2026-12-16: every check was dropped and six rounds ran for nothing).
+    if (!g.record.total) return { failed: true, gate: g.record, reason: 'no usable holdout checks' };
     if (g.pass) {
       // D6: checks disclosed to the builder no longer count as holdouts; fresh ones for the same rules must pass too.
       const open = checksDoc.checks.filter(c => c.disclosed && !c.replaced && !c.retracted);
@@ -355,7 +358,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
         g.feedback = again.feedback; g.record = again.record;
       }
     }
-    if (attempt === maxAttempts && extra < maxExtra && (g.record.failed <= 2 || (lastFailed != null && g.record.failed < lastFailed))) {
+    if (attempt === maxAttempts && extra < maxExtra && (g.record.failed && g.record.failed <= 2 || (lastFailed != null && g.record.failed < lastFailed))) {
       maxAttempts++; extra++;
       log('gate.extra_round', { product: product.product_id, version, failed: g.record.failed, last_failed: lastFailed, extra });
     }
