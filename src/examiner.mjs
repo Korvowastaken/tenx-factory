@@ -139,7 +139,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
     for (const c of r.json?.checks || []) { let id = c.id || `C-${checks.length + 1}`; while (seen.has(id)) id += 'b'; seen.add(id); checks.push({ ...c, id }); }
   }
   if (!checks.length && !missingRules) throw new Error('examiner returned no checks');
-  return { mutating_tools: [...mutating], checks };
+  return { mutating_tools: [...mutating], checks: checks.map(c => loosenCheck(c, mold)) };
 }
 
 /**
@@ -152,6 +152,38 @@ export function sampleResult(samples, tool) {
   let r = samples?.[tool]?.find(x => x.result && !x.result.error && !x.error)?.result;
   if (r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).length === 1 && 'result' in r) r = r.result;
   return r && typeof r === 'object' && r.error ? null : r ?? null;
+}
+
+// Communication tools: how many replies, notes or posts an app sends is rarely fixed by a mold.
+const MESSAGE_TOOL = /reply|note|post|message|comment|email/i;
+/**
+ * Loosen details a mold rarely fixes, so a check judges the behaviour and not the phrasing (practice-8: a review
+ * found 22 of 26 checks demanding exactly one reply or free phrases such as "final sale"):
+ * - "exactly 1" reply, note or post becomes "at least 1" (count 0, "must not happen", stays);
+ * - text expectations keep only rule ids and the mold's sign-off.
+ * Money, approval and status expectations are left as written.
+ */
+export function loosenCheck(check, mold = {}) {
+  const signOff = mold?.replies?.sign_off ? String(mold.replies.sign_off).trim().toLowerCase() : null;
+  const keepText = s => /^R\d+[a-z]?$/i.test(String(s).trim()) || (signOff && String(s).trim().toLowerCase() === signOff);
+  const loosenArgs = args => {
+    if (!args || typeof args !== 'object') return args;
+    const out = {};
+    for (const [k, v] of Object.entries(args)) {
+      if (v && typeof v === 'object' && '$contains' in v) {
+        const kept = [].concat(v.$contains).filter(keepText);
+        if (kept.length) out[k] = { $contains: kept };
+      } else out[k] = v;
+    }
+    return out;
+  };
+  const calls = (check.expect?.calls || []).map(c => {
+    if (!MESSAGE_TOOL.test(c.tool)) return c;
+    const n = { ...c, args: loosenArgs(c.args) };
+    if ((c.count ?? 1) === 1 && !c.at_least) { delete n.count; n.at_least = 1; }
+    return n;
+  });
+  return check.expect ? { ...check, expect: { ...check.expect, calls } } : check;
 }
 
 export function validateFixtures(checks, samples) {
