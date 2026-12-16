@@ -32,7 +32,9 @@ const gatewayOf = order => JSON.parse(order.model_gateway_json || 'null');
 const slugify = s => String(s || 'client').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'client';
 
 export function newProductId(order) {
-  const short = crypto.createHash('sha256').update(order.order_id).digest('hex').slice(0, 6);
+  // The run id is part of it: Sim Hours reuses order ids across runs, and a second run must not inherit the first
+  // run's product, checks and checkpoints (live contract check, 2026-12-16).
+  const short = crypto.createHash('sha256').update(order.run_id ? `${order.order_id}@${order.run_id}` : order.order_id).digest('hex').slice(0, 6);
   return `${slugify(order.client_name)}-${short}`;
 }
 
@@ -442,7 +444,7 @@ export async function runNewProduct(order) {
   seedWorkspace(dir, product);
 
   // Checkpoints: a restarted harness resumes an order where it stopped instead of paying for the work again.
-  const ckKey = `ckpt:${order.order_id}`;
+  const ckKey = `ckpt:${order.order_id}${order.run_id ? `@${order.run_id}` : ''}`;
   const ck = kvGet(ckKey, {});
   const save = patch => { Object.assign(ck, patch); kvSet(ckKey, ck); };
   // Test-only shortcut (never set in production): reuse the mold and logic already in the workspace.
