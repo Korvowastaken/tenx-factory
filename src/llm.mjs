@@ -142,12 +142,22 @@ async function anthropicCall(base, key, model, opts) {
   };
 }
 
+/** `-c mcp_servers.<name>.enabled=false` for each MCP server in ~/.codex/config.toml: `mcp_servers={}` alone did not
+ * turn them off, and their failed sign-ins came right before the 15-minute hang in Halden run 4. */
+export function codexMcpOff() {
+  try {
+    const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const names = [...fs.readFileSync(path.join(home, 'config.toml'), 'utf8').matchAll(/^\[mcp_servers\.("?)([^\]"]+)\1\]/gm)].map(m => m[2]);
+    return names.flatMap(n => ['-c', `mcp_servers.${n}.enabled=false`]);
+  } catch { return []; }
+}
+
 /** A text-only Codex call (no tools needed): read-only sandbox, final message captured. */
 async function codexCall(opts) {
   (await import('./builder.mjs')).assertCodexCaps();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenx-codex-'));
   const out = path.join(dir, 'last.txt');
-  const args = ['exec', '--skip-git-repo-check', '-m', opts.model, '-c', `model_reasoning_effort=${opts.effort || 'low'}`, '-c', 'mcp_servers={}',
+  const args = ['exec', '--skip-git-repo-check', '-m', opts.model, '-c', `model_reasoning_effort=${opts.effort || 'low'}`, '-c', 'mcp_servers={}', ...codexMcpOff(),
     '--sandbox', 'read-only', '--json', '-C', dir, '--output-last-message', out];
   if (opts.schema) { fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify(strictify(opts.schema))); args.push('--output-schema', path.join(dir, 'schema.json')); }
   const prompt = (opts.system ? opts.system + '\n\n' : '') + opts.user + (opts.schema ? '\n\nYour final message must be only the JSON object.' : '');
@@ -165,7 +175,7 @@ async function claudeCall(opts) {
   if (opts.system) args.push('--system-prompt', opts.system);
   if (opts.schema) args.push('--json-schema', JSON.stringify(opts.schema));
   try {
-    const accts = usableAccounts();
+    const accts = usableAccounts(Date.now(), process.env.TENX_BUILDER_ACCOUNT_FIRST || null);
     if (!accts.length) throw new ModelUnavailable('no Claude account usable (none set, or all resting after a usage limit)');
     let last;
     for (const a of accts) {
@@ -249,8 +259,13 @@ export function runCodex(args, prompt, timeoutMs, { wrap = null, cwd, env: extra
     const usage = { input: 0, cached: 0, output: 0, reasoning: 0 };
     let lastMessage = '', buf = '', errTail = '';
     const timer = setTimeout(() => { child.kill('SIGTERM'); }, timeoutMs);
+    // A Codex call that goes quiet is stuck (one hung 15 minutes in Halden run 4 and cost the change order): with no
+    // event for TENX_CODEX_IDLE_S seconds it is stopped, so the caller's fallback starts at once.
+    const idleMs = Number(process.env.TENX_CODEX_IDLE_S || 240) * 1000;
+    let idle = setTimeout(() => { log('codex.idle_kill', { seconds: idleMs / 1000 }); child.kill('SIGTERM'); }, idleMs);
+    const touch = () => { clearTimeout(idle); idle = setTimeout(() => { log('codex.idle_kill', { seconds: idleMs / 1000 }); child.kill('SIGTERM'); }, idleMs); };
     child.stdout.on('data', d => {
-      buf += d;
+      buf += d; touch();
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
@@ -266,9 +281,9 @@ export function runCodex(args, prompt, timeoutMs, { wrap = null, cwd, env: extra
       }
     });
     child.stderr.on('data', d => { errTail = (errTail + d).slice(-2000); });
-    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('error', e => { clearTimeout(timer); clearTimeout(idle); reject(e); });
     child.on('close', code => {
-      clearTimeout(timer);
+      clearTimeout(timer); clearTimeout(idle);
       if (code !== 0 && !lastMessage) { log('codex.failed', { code, err: errTail.slice(-500) }); return reject(new Error(`codex exited ${code}: ${errTail.slice(-300)}`)); }
       resolve({ code, usage, lastMessage });
     });

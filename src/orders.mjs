@@ -38,6 +38,15 @@ export async function submitOrder(args) {
     log('order.not_built', { order: o.order_id, reason: 'world.mcp_url is not a URL' });
     return { accepted: true, product_id, message: acceptedMessage(kind) };
   }
+  // A new run's order supersedes every unfinished order from earlier runs: their runs have ended, and the pump works one
+  // order at a time (a contract check's leftover change blocked Halden run 3's order, 2026-12-16).
+  if (kind === 'new_product' && args.run_id) {
+    for (const p of orders.pending()) {
+      if (p.order_id === o.order_id || !p.run_id || p.run_id === args.run_id) continue;
+      orders.update(p.order_id, { state: 'failed', note: `superseded by run ${args.run_id}` });
+      log('order.superseded', { order: p.order_id, old_run: p.run_id, run: args.run_id });
+    }
+  }
   appendJsonl('orders/orders.jsonl', { ts: new Date().toISOString(), order_id: o.order_id, run_id: o.run_id, kind, product_id, client_name: o.client_name, virtual_now: o.virtual_now, request_text: o.request_text, has_model_gateway: !!args.model_gateway });
   enqueue(o.order_id, kind === 'change');
   return { accepted: true, product_id, message: acceptedMessage(kind) };
@@ -64,6 +73,7 @@ async function pump() {
   if (!id) return;
   running = true;
   const o = orders.get(id);
+  if (!o || o.state === 'failed') { running = false; setImmediate(pump); return; }
   try {
     if (o.kind === 'change') await runChange(o); else await runNewProduct(o);
   } catch (e) {
