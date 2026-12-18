@@ -319,7 +319,7 @@ export function releasableWithGaps(record, max = Number(process.env.TENX_RELEASE
 }
 const gapIds = record => (record.results || []).filter(r => !r.pass && !r.retracted).map(r => r.id);
 
-async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBase, changeNote }) {
+async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBase, changeNote, startedAt = null }) {
   await revalidateChecks({ order, product, dir, mold, checksDoc });
   let attempt = 1;
   let effort = null, model = null; // escalation changes both (the model was logged but never used before 2026-12-15)
@@ -332,8 +332,10 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
   let extra = 0, lastFailed = null;
   // A change order runs while live traffic is graded: Halden run 1's change took 27 min (three fresh-holdout rounds) and
   // the run ended 14 s into its deploy. Changes get one fresh-holdout round and a time box; past it, the loop ends.
-  const t0 = Date.now();
-  const changeBudgetMs = Number(process.env.TENX_CHANGE_BUDGET_MIN || 14) * 60000;
+  // The box counts from the change order's arrival, not from the first gate: in Halden run 4 the mold step alone took
+  // 16m49s (a stalled Codex call) and the 14-minute box had not even started when the run closed.
+  const t0 = startedAt || Date.now();
+  const changeBudgetMs = Number(process.env.TENX_CHANGE_BUDGET_MIN || 18) * 60000;
   const overBudget = () => !!changeNote && Date.now() - t0 > changeBudgetMs;
   let freshRounds = 0;
   for (; attempt <= maxAttempts; attempt++) {
@@ -566,6 +568,7 @@ export async function runNewProduct(order) {
 }
 
 export async function runChange(order) {
+  const startedAt = Date.now();
   const fw = factoryWorld(order);
   let product = products.get(order.product_id);
   if (!product) throw new Error(`unknown product ${order.product_id}`);
@@ -582,7 +585,10 @@ export async function runChange(order) {
   setState(order, 'discovering', 'discover', 'checking the change with the client\'s people');
   fs.cpSync(path.join(ROOT, 'kit'), path.join(dir, 'kit'), { recursive: true });
   const disc = await discover({ order, product, fw, kind: 'change', priorMold: priorYaml, maxQuestions: 6, gateway: gatewayOf(order) });
-  const { mold, yaml } = await writeMold({ order, product, disc, priorMold: priorYaml, version: moldVersion, gateway: gatewayOf(order) });
+  // A change mold normally takes about 2 min; past TENX_CHANGE_MOLD_TIMEOUT_S the call is stopped and the same model
+  // answers through the fallback, instead of waiting out the 15-minute first-build limit.
+  const { mold, yaml } = await writeMold({ order, product, disc, priorMold: priorYaml, version: moldVersion, gateway: gatewayOf(order),
+    timeoutMs: Number(process.env.TENX_CHANGE_MOLD_TIMEOUT_S || 300) * 1000 });
   const diff = diffMolds(prior, mold);
   moldFiles(dir, mold, yaml);
   products.upsert({ product_id: product.product_id, mold_version: moldVersion });
@@ -601,7 +607,7 @@ export async function runChange(order) {
   const cur = product.live_version || '1.0.0';
   const [maj] = cur.split('.');
   const versionBase = `${maj}.${moldVersion}.0`;
-  const res = await gateLoop({ order, product, dir, mold, checksDoc, issue: iChange.number, versionBase, changeNote });
+  const res = await gateLoop({ order, product, dir, mold, checksDoc, issue: iChange.number, versionBase, changeNote, startedAt });
   if (res.failed) throw new Error(`gate blocked the change (last ${res.gate.passed}/${res.gate.total}); ${product.live_version} keeps serving`);
 
   setState(order, 'deploying', 'deploy', `blue-green: starting ${res.version} beside ${product.live_version}`);

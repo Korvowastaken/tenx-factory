@@ -44,13 +44,13 @@ Rules:
 - Delivery kinds: Factory contract v1 names them exactly: "ticket.created" (a customer message; payload carries the ticket or its id), "approval.decided" (a person decided an approval the app requested; carries event_id; can arrive twice), "schedule.<name>" (a scheduled job is due). Use these exact names plus any other kind the people or brief name, and describe each payload as far as known.
 - Write a decision for every design choice (e.g. how a duplicate event is detected, what happens on a 5xx, how customer text is treated), with its reason.`;
 
-export async function writeMold({ order, product, disc, priorMold = null, version, gateway }) {
+export async function writeMold({ order, product, disc, priorMold = null, version, gateway, timeoutMs = 900000 }) {
   const routing = loadRouting();
   const route = { ...routing.stages.discover, ...(config.sandbox ? routing.sandbox_overrides.discover : {}) };
   const r = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'discover', harness: route.harness, model: route.model, effort: route.effort, note: `write mold v${version}` },
     async () => {
       const res = await callModel({
-        model: route.model, effort: route.effort === 'low' ? 'medium' : route.effort, gateway, schema: MOLD_SCHEMA, maxTokens: 12000, timeoutMs: 900000,
+        model: route.model, effort: route.effort === 'low' ? 'medium' : route.effort, gateway, schema: MOLD_SCHEMA, maxTokens: 12000, timeoutMs,
         system: SYSTEM,
         user: [
           `Client: ${order.client_name}. Order ${order.order_id} (${order.kind}).`,
