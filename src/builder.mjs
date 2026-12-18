@@ -143,7 +143,9 @@ async function runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs,
   }
   const r = await runClaude(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir, env });
   // Claude Code's own price estimate; the daily cap re-reads OpenRouter's real figure every 30 s.
-  const cost_usd = viaOpenRouter ? (r.api_cost_usd || 0) : 0;
+  // Claude Code prices an unknown model at Anthropic rates; OpenRouter's free models cost nothing (2026-12-18: the ledger
+  // showed $2.47 for a free run while OpenRouter's own daily usage did not move).
+  const cost_usd = viaOpenRouter && !model.endsWith(':free') ? (r.api_cost_usd || 0) : 0;
   if (viaOpenRouter) addOpenrouterSpend(cost_usd);
   return { ...r, cost_usd, duration_ms: Date.now() - t0 };
 }
