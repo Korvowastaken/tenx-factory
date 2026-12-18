@@ -11,6 +11,18 @@ import { isKilled } from './guards.mjs';
 import { log } from './log.mjs';
 
 const inFlight = new Map(); // delivery key → Promise<result>
+// Sim Hours does not tell the harness when a run closes. A live product with no delivery for TENX_QUIET_MIN minutes
+// is logged once as traffic.quiet (a likely run end), so a watcher can check the run once instead of polling.
+const quietMs = Number(process.env.TENX_QUIET_MIN || 4) * 60000;
+const quietTimers = new Map(); // run_id → timer
+function noteTraffic(runId, productId) {
+  if (!runId) return;
+  clearTimeout(quietTimers.get(runId));
+  const since = new Date().toISOString();
+  const t = setTimeout(() => { quietTimers.delete(runId); log('traffic.quiet', { run_id: runId, product_id: productId, since, minutes: quietMs / 60000 }); }, quietMs);
+  t.unref?.();
+  quietTimers.set(runId, t);
+}
 // Sim Hours reuses request ids across runs ("CK-1" in every contract check, 2026-12-16): a repeat is the same
 // request id for the same product. Each run has its own product, so a new run's CK-1 is a new request.
 const keyOf = (product_id, request_id) => (product_id ? `${product_id}/${request_id}` : String(request_id));
@@ -47,6 +59,7 @@ async function handle(args) {
       received_at: new Date(t0).toISOString(), answered_at: new Date().toISOString(), latency_ms, summary: result.summary,
     });
     log('traffic.answered', { request_id, kind, status: result.status, version: result.served_by_version, latency_ms });
+    noteTraffic(product?.run_id, product_id);
     return result;
   };
 
