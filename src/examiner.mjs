@@ -127,11 +127,17 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
       return { ...res, outcome: res.json?.checks?.length ? 'ok' : 'unparsed', note: `${g.cross ? 'cross-cutting' : g.rules.join(',')}: ${res.json?.checks?.length || 0} checks` };
     }).catch(e => ({ json: null, error: e }));
 
-  const results = [];
-  for (let i = 0; i < groups.length; i += 3) results.push(...await Promise.all(groups.slice(i, i + 3).map(one)));
+  // A worker pool, not batches of three: a batch waited for its slowest group while the other slots sat idle.
+  const width = Math.max(1, Number(process.env.TENX_EXAMINER_CONCURRENCY || 4));
+  const pool = async (items) => {
+    const out = new Array(items.length); let next = 0;
+    await Promise.all(Array.from({ length: Math.min(width, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await one(items[i]); } }));
+    return out;
+  };
+  const results = await pool(groups);
   // A group whose answer was cut off or unparsable is retried one rule at a time.
   const retry = groups.filter((g, i) => !results[i]?.json?.checks?.length && g.rules.length > 1).flatMap(g => g.rules.map(r => ({ rules: [r] })));
-  for (let i = 0; i < retry.length; i += 3) results.push(...await Promise.all(retry.slice(i, i + 3).map(one)));
+  results.push(...await pool(retry));
   const checks = [];
   const mutating = new Set();
   const seen = new Set();

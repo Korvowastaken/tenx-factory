@@ -338,6 +338,13 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
   const changeBudgetMs = Number(process.env.TENX_CHANGE_BUDGET_MIN || 18) * 60000;
   const overBudget = () => !!changeNote && Date.now() - t0 > changeBudgetMs;
   let freshRounds = 0;
+  let prefetch = null;
+  const freshFor = (rules, shown) => {
+    const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
+    let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
+    return examine({ order, product, mold, toolSchemas, samples, missingRules: rules, gateway: gatewayOf(order),
+      avoid: shown.map(c => ({ id: c.id, title: c.title })) }).catch(e => { log('examine.fresh_error', { error: String(e) }); return { checks: [] }; });
+  };
   for (; attempt <= maxAttempts; attempt++) {
     const version = attempt === 1 ? versionBase : `${versionBase}-r${attempt}`;
     const sha = await commitAndPush({ dir, slug: product.slug, message: commitMsg(`${changeNote ? 'Change' : 'Build'} ${version} from mold v${mold.mold_version}`, issue, order) });
@@ -356,11 +363,22 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       freshRounds++;
       const rules = [...new Set(open.flatMap(c => c.rules || []))];
       setState(order, 'testing', 'examine', `fresh holdouts for ${rules.length} rules whose checks the builder saw`);
-      const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
       let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
-      const fresh = await examine({ order, product, mold, toolSchemas, samples, missingRules: rules, gateway: gatewayOf(order),
-        avoid: open.map(c => ({ id: c.id, title: c.title })) }).catch(e => { log('examine.fresh_error', { error: String(e) }); return { checks: [] }; });
-      const v = validateFixtures(fresh.checks || [], samples);
+      // Fresh checks written while the builder was fixing (prefetch) count for the rules they cover; only the rest wait.
+      let freshChecks = [];
+      let need = rules;
+      if (prefetch) {
+        const pre = await prefetch.promise;
+        freshChecks = (pre.checks || []).filter(c => (c.rules || []).length && c.rules.every(r => rules.includes(r)));
+        need = rules.filter(r => !prefetch.rules.has(r));
+        log('gate.fresh_prefetch_used', { product: product.product_id, version, prefetched: freshChecks.length, rules_left: need.length });
+        prefetch = null;
+      }
+      if (need.length) {
+        const fresh = await freshFor(need, open);
+        freshChecks.push(...(fresh.checks || []));
+      }
+      const v = validateFixtures(freshChecks, samples);
       if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
       for (const c of open) c.replaced = true;
       addChecks(checksDoc, v.kept.map(c => ({ ...c, id: `F-${c.id}`, fresh_for: open.map(o => o.id) })));
@@ -368,6 +386,16 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       const g2 = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
       if (g2.pass) return { version, sha, gate: g2.record };
       g.feedback = g2.feedback; g.record = g2.record;
+    }
+    // While the builder fixes this candidate, write the fresh checks the next passing gate will need (the rules of
+    // every check shown to the builder so far). In the Dec 18 contract check they took 8.5 min after the gate passed.
+    if (!prefetch && !(changeNote && freshRounds >= 1)) {
+      const openNow = checksDoc.checks.filter(c => c.disclosed && !c.replaced && !c.retracted);
+      const rulesNow = [...new Set(openNow.flatMap(c => c.rules || []))];
+      if (rulesNow.length) {
+        prefetch = { rules: new Set(rulesNow), promise: freshFor(rulesNow, openNow) };
+        log('gate.fresh_prefetch', { product: product.product_id, version, rules: rulesNow.length });
+      }
     }
     // Appeal after the first fix round and again before the last verdict, so checks found wrong late still get a review.
     if (attempt === 2 || (attempt === maxAttempts && attempt > 2)) {
