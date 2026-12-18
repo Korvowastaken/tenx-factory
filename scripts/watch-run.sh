@@ -22,5 +22,5 @@ emit() {
 
 # Catch up on everything since the last printed event, up to a fixed line, then follow from the next line on.
 n=$(wc -l < "$LOG")
-head -n "$n" "$LOG" | awk -v s="$since" -F'"ts":"' '$2 > s' | grep -E "$PATTERN" | while IFS= read -r l; do emit "$l"; done
+head -n "$n" "$LOG" | awk -v s="$since" -F'"ts":"' 'substr($2, 1, index($2, "\"") - 1) > s' | grep -E "$PATTERN" | while IFS= read -r l; do emit "$l"; done
 tail -n +"$((n + 1))" -F "$LOG" | grep --line-buffered -E "$PATTERN" | while IFS= read -r l; do emit "$l"; done
