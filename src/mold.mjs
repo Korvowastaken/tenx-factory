@@ -113,3 +113,25 @@ export function diffMolds(a, b) {
   const newParams = changed.filter(c => c.from === null);
   return { changed, rulesChanged: rulesA !== rulesB, parametersOnly: rulesA === rulesB && newParams.length === 0 && changed.length > 0 };
 }
+
+/**
+ * What a change order changed, rule by rule, for deciding which checks to rewrite. Sections other than rules and
+ * parameters (approval, hand-offs, services, delivery kinds, replies) are listed by name: a change there can touch any rule.
+ */
+export function moldChanges(a = {}, b = {}) {
+  const ra = new Map((a.rules || []).map(r => [r.id, r])), rb = new Map((b.rules || []).map(r => [r.id, r]));
+  const same = (x, y) => JSON.stringify([x?.text, x?.title, x?.parameters || []]) === JSON.stringify([y?.text, y?.title, y?.parameters || []]);
+  const added = [...rb.keys()].filter(id => !ra.has(id));
+  const removed = [...ra.keys()].filter(id => !rb.has(id));
+  const changedRules = [...rb.keys()].filter(id => ra.has(id) && !same(ra.get(id), rb.get(id)));
+  const pa = Object.fromEntries((a.parameters || []).map(p => [p.name, p.value]));
+  const pb = Object.fromEntries((b.parameters || []).map(p => [p.name, p.value]));
+  const changedParams = [...new Set([...Object.keys(pa), ...Object.keys(pb)])].filter(k => JSON.stringify(pa[k]) !== JSON.stringify(pb[k]));
+  const otherSections = ['approval', 'hand_off', 'services', 'delivery_kinds', 'replies'].filter(k => JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null));
+  // Rules that name a changed parameter (in their parameter list or their text) follow it.
+  const viaParams = [...rb.values()].filter(r => changedParams.some(n => (r.parameters || []).includes(n) || String(r.text || '').includes(n))).map(r => r.id);
+  const orphanParams = changedParams.filter(n => ![...rb.values(), ...ra.values()].some(r => (r.parameters || []).includes(n) || String(r.text || '').includes(n)));
+  return { added, removed, changedRules, changedParams, otherSections, viaParams, orphanParams,
+    direct: [...new Set([...added, ...changedRules, ...viaParams])] };
+}
+

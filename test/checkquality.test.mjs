@@ -133,3 +133,28 @@ test('a check that fails only while the reader is down is not judged; with the r
     assert.equal(out.results[0].not_judged, undefined);
   } finally { nil.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+import { moldChanges } from '../src/mold.mjs';
+import { moldFor, affectedByChange } from '../src/examiner.mjs';
+
+test('a mold change names the rules it touches, directly or through a parameter', () => {
+  const a = { rules: [{ id: 'R1', text: 'Refunds within window_days.', parameters: ['window_days'] }, { id: 'R2', text: 'Gifts get credit.' }, { id: 'R3', text: 'Old rule.' }],
+    parameters: [{ name: 'window_days', value: 30 }], approval: { limit: 250 } };
+  const b = { rules: [{ id: 'R1', text: 'Refunds within window_days.', parameters: ['window_days'] }, { id: 'R2', text: 'Gifts get credit, not cash.' }, { id: 'R4', text: 'Post every refund.' }],
+    parameters: [{ name: 'window_days', value: 14 }], approval: { limit: 250 } };
+  const c = moldChanges(a, b);
+  assert.deepEqual(c.direct.sort(), ['R1', 'R2', 'R4']);
+  assert.deepEqual(c.removed, ['R3']);
+  assert.deepEqual(c.otherSections, []);
+  assert.deepEqual(moldChanges(a, { ...b, approval: { limit: 500 } }).otherSections, ['approval']);
+});
+
+test('an examiner call gets its own rules in full, the rest by title, and only their parameters', () => {
+  const m = moldFor({ rules: [{ id: 'R1', text: 'Pay unless R3 applies.', parameters: ['fee'] }, { id: 'R2', text: 'Other.' }, { id: 'R3', text: 'Hand off.' }, { id: 'R10', text: 'Ten.' }],
+    parameters: [{ name: 'fee', value: 8 }, { name: 'cap', value: 1 }], decisions: [{ text: 'R2 detail' }, { text: 'R1 detail' }], conversation: 'x' }, ['R1']);
+  assert.deepEqual(m.rules.map(r => r.id), ['R1', 'R3']);
+  assert.deepEqual(m.parameters.map(p => p.name), ['fee']);
+  assert.deepEqual(m.other_rules, ['R2: Other.', 'R10: Ten.']);
+  assert.equal(m.decisions.length, 1);
+  assert.equal(m.conversation, undefined);
+});

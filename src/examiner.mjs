@@ -87,7 +87,58 @@ const CROSS_CUTTING = 'approval exactly at the limit (no approval) and just abov
  * Write checks for a mold. The rules are split into groups of about four and examined in parallel calls
  * (one huge call ran past its output limit on 2026-12-14), plus one call for cross-cutting behaviour.
  */
-export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway, avoid = null }) {
+/**
+ * The part of the mold one examiner call needs: its own rules in full (plus rules their text names), the parameters
+ * those rules use, every other rule as id and title only (so competing rules stay visible), and the shared sections.
+ * Decisions are kept when they name one of the group's rules. The cross-cutting group gets the whole mold.
+ */
+export function moldFor(mold, ruleIds) {
+  if (!ruleIds?.length) return mold;
+  const all = mold.rules || [];
+  const keep = new Set(ruleIds);
+  for (const r of all) if (ruleIds.includes(r.id)) for (const o of all) if (o.id !== r.id && new RegExp(`\\b${o.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(String(r.text || ''))) keep.add(o.id);
+  const full = all.filter(r => keep.has(r.id));
+  const names = new Set(full.flatMap(r => r.parameters || []));
+  const params = (mold.parameters || []).filter(p => names.has(p.name) || full.some(r => String(r.text || '').includes(p.name)));
+  const ids = [...keep];
+  const out = { ...mold, rules: full, parameters: params,
+    other_rules: all.filter(r => !keep.has(r.id)).map(r => `${r.id}: ${r.title || String(r.text || '').slice(0, 80)}`),
+    decisions: (mold.decisions || []).filter(d => ids.some(id => JSON.stringify(d).includes(id))) };
+  delete out.conversation;
+  return out;
+}
+
+/**
+ * Which rules' checks a change order can affect: the rules it changed or added, rules naming a changed parameter, and
+ * the rules one examiner call judges affected by the change in meaning (a new rule that every refund now needs, ...).
+ * Returns { rules, cross } where cross says the cross-cutting checks must be rewritten, or null when unsure: then every
+ * rule is examined again, as before.
+ */
+export async function affectedByChange({ order, product, priorMold, mold, changes, gateway }) {
+  // Shared sections (approval, hand-offs, services, delivery kinds, replies) usually change only by what the change adds;
+  // the call sees them before and after and decides. Unsure (the call fails or answers nothing usable): every rule.
+  const sections = changes.otherSections.map(k => `${k} before: ${JSON.stringify(priorMold[k] ?? null).slice(0, 1500)}\n${k} after: ${JSON.stringify(mold[k] ?? null).slice(0, 1500)}`).join('\n');
+  const routing = loadRouting();
+  const route = { ...routing.stages.examine, ...(config.sandbox ? routing.sandbox_overrides.examine : {}) };
+  const ids = new Set((mold.rules || []).map(r => r.id));
+  const res = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: route.harness, model: route.model,
+    note: `change impact mold v${priorMold.mold_version}->v${mold.mold_version}` },
+    async () => {
+      const r = await callModel({
+        model: route.model, effort: route.effort, gateway, maxTokens: 2000, timeoutMs: 300000,
+        schema: { type: 'object', properties: { affected_rules: { type: 'array', items: { type: 'string' } }, cross_cutting: { type: 'boolean' }, reason: { type: 'string' } } },
+        system: 'You decide which existing acceptance checks a change to an app\'s specification can make wrong. A check is tied to the rules it covers. List every rule whose checks could now expect a different result: rules changed or added, and any rule whose cases the change now treats differently (for example a new rule that every payment must also be posted or approved touches every rule that pays). Set cross_cutting true when checks about approvals, limits, duplicates or hand-offs in general could change; a changed approval limit or a changed parameter that no rule names touches every rule it could apply to. When in doubt, include the rule.',
+        user: `Previous rules:\n${JSON.stringify((priorMold.rules || []).map(r => ({ id: r.id, text: r.text })))}\n\nNew rules:\n${JSON.stringify((mold.rules || []).map(r => ({ id: r.id, text: r.text })))}\n\nParameters changed: ${JSON.stringify(changes.changedParams)}\nRules changed or added: ${JSON.stringify(changes.direct)}\nRemoved: ${JSON.stringify(changes.removed)}\nParameters no rule names: ${JSON.stringify(changes.orphanParams)}${sections ? `\n\nOther sections that changed:\n${sections}` : ''}`,
+      });
+      return { ...r, outcome: r.json ? 'ok' : 'unparsed' };
+    }).catch(e => ({ json: null, error: e }));
+  if (!Array.isArray(res.json?.affected_rules)) return null;
+  const rules = [...new Set([...changes.direct, ...res.json.affected_rules.filter(id => ids.has(id))])];
+  log('examine.change_impact', { product: product.product_id, direct: changes.direct, affected: rules, cross: !!res.json.cross_cutting, reason: String(res.json.reason || '').slice(0, 200) });
+  return { rules, cross: !!res.json.cross_cutting };
+}
+
+export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway, avoid = null, cross = null }) {
   const routing = loadRouting();
   const route = { ...routing.stages.examine, ...(config.sandbox ? routing.sandbox_overrides.examine : {}) };
   // Local simulator runs set TENX_EXAMINER_MODEL to a cheaper model to stay inside the owner's $3/day OpenRouter cap.
@@ -103,9 +154,13 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
   const aRules = amountRules(mold);
   const amountNote = aRules.length ? `Rules that can change an amount: ${aRules.map(r => `${r.id}: ${r.text}`).join(' | ')}. For every expected payment, credit or approval amount, decide for this scenario whether each of these applies and compute the amount with it; an amount equal to the whole price or amount paid is right only when none applies.` : '';
   const target = missingRules || ruleIds;
+  // Rules per call: each Codex call carries ~13k tokens of its own instructions plus the shared context, so fewer,
+  // larger calls cost much less (2 per call took 67% of a run's Codex input, 2026-12-18). A group whose answer is cut
+  // off is retried one rule at a time below.
+  const per = Math.max(1, Number(process.env.TENX_EXAMINER_RULES_PER_CALL || 4));
   const groups = [];
-  for (let i = 0; i < target.length; i += 2) groups.push({ rules: target.slice(i, i + 2) });
-  if (!missingRules) groups.push({ rules: [], cross: true });
+  for (let i = 0; i < target.length; i += per) groups.push({ rules: target.slice(i, i + per) });
+  if (cross ?? !missingRules) groups.push({ rules: [], cross: true });
 
   const one = g => stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: route.harness, model: route.model,
     note: g.cross ? 'cross-cutting checks' : `checks for ${g.rules.join(',')} (mold v${mold.mold_version})` },
@@ -115,7 +170,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
         // No response_format: structured-output mode empties free-form objects (seen 2026-12-14); plain JSON text is parsed.
         model: route.model, effort: route.effort, gateway, maxTokens: 24000, timeoutMs: 600000, system: EXAMINER_SYSTEM,
         user: [
-          `Mold (the specification):\n${moldYaml.slice(0, 40000)}`,
+          `Mold (the specification${g.cross ? '' : '; only the rules this call covers are given in full, other_rules lists the rest'}):\n${(g.cross ? moldYaml : YAML.stringify(moldFor(mold, g.rules))).slice(0, 40000)}`,
           `World tools and their input schemas:\n${JSON.stringify(toolSchemas).slice(0, 10000)}`,
           samples ? `Sample payloads from the practice copy (use these exact shapes in fixtures):\n${JSON.stringify(samples).slice(0, 8000)}` : '',
           `Sim Hours facts the app must follow (use them in fixtures and expectations):\n${contractNotes.slice(0, 5000)}`,

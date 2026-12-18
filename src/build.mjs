@@ -10,8 +10,8 @@ import { config, ROOT } from './config.mjs';
 import { orders, products, versions, kvGet, kvSet } from './store.mjs';
 import { factoryWorld } from './worldfactory.mjs';
 import { discover } from './discovery.mjs';
-import { writeMold, compilePolicy, diffMolds } from './mold.mjs';
-import { examine, saveChecks, uncovered, readHoldout, holdoutFile, validateFixtures } from './examiner.mjs';
+import { writeMold, compilePolicy, diffMolds, moldChanges } from './mold.mjs';
+import { examine, saveChecks, uncovered, readHoldout, holdoutFile, validateFixtures, affectedByChange } from './examiner.mjs';
 import { gate, mutationRun } from './gate.mjs';
 import { runBuilder } from './builder.mjs';
 import { probeWorld } from './probe.mjs';
@@ -174,14 +174,39 @@ The client can be any business (returns desk, subscription boxes, bookings, repa
     });
 }
 
-async function examineAndStore({ order, product, mold, dir, prior }) {
+async function examineAndStore({ order, product, mold, dir, prior, priorMold = null }) {
   const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
   let samples = null;
   try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
-  let doc = await examine({ order, product, mold, toolSchemas, samples, prior, gateway: gatewayOf(order) });
+  // A change order rewrites checks only for the rules it can affect and keeps the rest (in the Dec 18 contract check the
+  // change re-examined all 21 rules for 3 changed ones and used more Codex than the first build). Unsure: all rules.
+  let carried = [], impact = null;
+  if (prior?.checks?.length && priorMold) {
+    impact = await affectedByChange({ order, product, priorMold, mold, changes: moldChanges(priorMold, mold), gateway: gatewayOf(order) })
+      .catch(e => { log('examine.change_impact_error', { error: String(e) }); return null; });
+    if (impact) {
+      const ids = new Set((mold.rules || []).map(r => r.id));
+      const hit = new Set(impact.rules);
+      carried = prior.checks.filter(c => !c.retracted && !c.replaced && (c.rules || []).length
+        && c.rules.every(r => ids.has(r) && !hit.has(r)) && !(impact.cross && !(c.rules || []).length))
+        .map(c => ({ ...c, carried_from: prior.mold_version }));
+    }
+  }
+  const covered = new Set(carried.flatMap(c => c.rules || []));
+  const target = impact ? (mold.rules || []).map(r => r.id).filter(id => !covered.has(id)) : null;
+  let doc = impact && !target.length && !impact.cross
+    ? { mutating_tools: prior.mutating_tools || [], checks: [] }
+    : await examine({ order, product, mold, toolSchemas, samples, prior, gateway: gatewayOf(order),
+      ...(impact ? { missingRules: target, cross: impact.cross } : {}) });
+  if (impact) {
+    doc.mutating_tools = [...new Set([...(doc.mutating_tools || []), ...(prior.mutating_tools || [])])];
+    log('examine.carried', { product: product.product_id, carried: carried.length, examined_rules: target.length, cross: impact.cross });
+  }
   const v1 = validateFixtures(doc.checks, samples);
   doc.checks = v1.kept;
   doc.dropped = v1.dropped;
+  // Carried checks keep their ids; new ones are renamed if an id is taken.
+  if (carried.length) { const v0 = validateFixtures(carried, samples); const mine = doc.checks; doc.checks = v0.kept; doc.dropped.push(...v0.dropped); addChecks(doc, mine); }
   const missing = uncovered(mold, doc.checks);
   if (missing.length) {
     const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) });
@@ -192,7 +217,9 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
   doc.samples = samples; // the fake world uses them to answer an unfixtured search with an empty result
   // Review the checks against the mold before round 1 judges a build by them, so a wrong check does not cost a
   // round first (practice-7: two over-strict checks were only retracted after round 2). Runs beside the builder.
-  await reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples }).catch(e => log('review.error', { error: String(e) }));
+  // Carried checks were reviewed under the previous mold; only the new ones are reviewed now.
+  const newIds = carried.length ? doc.checks.filter(c => !c.carried_from).map(c => c.id) : null;
+  await reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples, only: newIds }).catch(e => log('review.error', { error: String(e) }));
   if (doc.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: doc.dropped });
   doc.mold_version = mold.mold_version;
   doc.examiner_model = route('examine').model;
@@ -669,7 +696,7 @@ export async function runChange(order) {
   const prevChecks = await readHoldout(holdoutFile(product.product_id, prior.mold_version)).catch(() => null);
   const changeNote = `${order.request_text}\nParameters changed: ${JSON.stringify(diff.changed)}`;
   setState(order, 'building', diff.parametersOnly ? 'change-params' : 'change-code', diff.parametersOnly ? 'parameters only: compiled into policy.json' : 'builder changing the logic');
-  const examP = examineAndStore({ order, product, mold, dir, prior: prevChecks });
+  const examP = examineAndStore({ order, product, mold, dir, prior: prevChecks, priorMold: prior });
   if (diff.parametersOnly) {
     ledger({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'change-params', harness: 'deterministic', outcome: 'ok', issue: iChange.number, note: diff.changed.map(c => `${c.name}: ${c.from}→${c.to}`).join('; ') });
   } else {
