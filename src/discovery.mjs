@@ -128,7 +128,10 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
       });
     const p = plan.plan || { done: true, questions: [] };
     log('discovery.round', { order: order.order_id, round, n: p.questions?.length || 0, done: p.done });
-    const early = qa.length < minQuestions && nudges < 2;
+    // Keep going only while the people still say new things: the contract check's one person repeats three filler
+    // lines, and 38 of 41 questions there were ignored as near-repeats (2026-12-18).
+    const distinct = new Set(qa.map(x => String(x.answer).trim().toLowerCase())).size;
+    const early = qa.length < minQuestions && nudges < 2 && distinct >= Math.max(4, qa.length * 0.4);
     if (!p.questions?.length && !early) break;
     for (const q of p.questions.slice(0, left)) {
       if (qa.length >= maxQuestions) break;
