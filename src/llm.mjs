@@ -54,8 +54,12 @@ export async function callModel(opts) {
       : await openaiCall(gw.openaiBaseUrl, gw.apiKey, gatewayModel(gw, kind), opts, 'gateway');
   } else if (opts.model.includes('/')) {
     if (!config.models.openrouterKey) throw new ModelUnavailable('no OpenRouter key');
-    if (!(await openrouterAllowed(0.02))) throw new ModelUnavailable('OpenRouter daily cap reached');
-    r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, opts.model, opts, 'openrouter');
+    if (!(await openrouterAllowed(0.02))) {
+      if (usableAccounts().length) return subscriptionFallback(opts, t0, 'OpenRouter daily cap reached');
+      throw new ModelUnavailable('OpenRouter daily cap reached');
+    }
+    try { r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, opts.model, opts, 'openrouter'); }
+    catch (e) { if (!usableAccounts().length) throw e; return subscriptionFallback(opts, t0, e); }
     addOpenrouterSpend(r.cost_usd || 0);
   } else if (opts.model.startsWith('claude')) {
     r = await claudeCall(opts);
@@ -88,10 +92,22 @@ export async function callModel(opts) {
         throw e;
       }
       log('codex.fallback', { model: opts.model, reason: String(e?.message || e).slice(0, 200) });
-      r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, `openai/${opts.model}`, opts, 'openrouter');
+      try { r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, `openai/${opts.model}`, opts, 'openrouter'); }
+      catch (e3) { if (!usableAccounts().length) throw e3; return subscriptionFallback(opts, t0, e3); }
       addOpenrouterSpend(r.cost_usd || 0);
     }
   }
+  r.duration_ms = Date.now() - t0;
+  if (opts.schema) r.json = r.json || parseJson(r.text);
+  return r;
+}
+
+// OpenRouter refused (out of credits: 402, rate limit, outage; 2026-12-18 contract check: every examiner and reader call
+// got 402): the same kind of model on the Claude subscription answers. Haiku-class models map to Haiku, the rest to Sonnet.
+async function subscriptionFallback(opts, t0, why) {
+  const to = /haiku|flash|mini|lite/i.test(opts.model) ? 'claude-haiku-5-5' : 'claude-sonnet-5-5';
+  log('openrouter.fallback', { model: opts.model, to, reason: String(why?.message || why).slice(0, 200) });
+  const r = await claudeCall({ ...opts, model: to, effort: opts.effort || (to === 'claude-haiku-5-5' ? 'low' : 'medium') });
   r.duration_ms = Date.now() - t0;
   if (opts.schema) r.json = r.json || parseJson(r.text);
   return r;

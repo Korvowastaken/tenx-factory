@@ -131,7 +131,9 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
     // Keep going only while the people still say new things: the contract check's one person repeats three filler
     // lines, and 38 of 41 questions there were ignored as near-repeats (2026-12-18).
     const distinct = new Set(qa.map(x => String(x.answer).trim().toLowerCase())).size;
-    const early = qa.length < minQuestions && nudges < 2 && distinct >= Math.max(4, qa.length * 0.4);
+    // Fewer than 8 answers is too few to judge repetition: a planner call that failed (round 1 of the 2026-12-18 evening
+    // contract check planned nothing) must not end discovery with no questions asked.
+    const early = qa.length < minQuestions && nudges < 2 && (qa.length < 8 || distinct >= Math.max(4, qa.length * 0.4));
     if (!p.questions?.length && !early) break;
     for (const q of p.questions.slice(0, left)) {
       if (qa.length >= maxQuestions) break;
