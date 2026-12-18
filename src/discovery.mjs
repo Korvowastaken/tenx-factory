@@ -95,6 +95,13 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
   }
   await followRedirects(0);
 
+  // Halden run 4 (2026-12-16): the planner said done after 20 of 50 questions and 7 of 17 hidden requirements were
+  // never disclosed; one skipped near-repeat was the very question about a default. Skipped questions go back to the
+  // planner, and a new product's discovery keeps going to TENX_MIN_QUESTIONS with a pass on defaults and exceptions.
+  const skipped = [];
+  const minQuestions = kind === 'new_product' ? Math.min(maxQuestions, Number(process.env.TENX_MIN_QUESTIONS || 32)) : 0;
+  let nudges = 0;
+  let nudge = '';
   for (let round = 1; round <= 10 && qa.length < maxQuestions; round++) {
     const left = maxQuestions - qa.length;
     const plan = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'discover', harness: route.harness, model: route.model, effort: route.effort, note: `plan questions round ${round}` },
@@ -112,6 +119,8 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
             `Systems (tools) in the world:\n${toolList.slice(0, 4000)}`,
             `Checklist of areas to cover:${CHECKLIST}`,
             qa.length ? `Questions asked so far, with answers:\n${qa.map((x, i) => `Q${i + 1} [${x.persona_id}] ${x.question}\nA: ${x.answer}`).join('\n')}` : 'No questions asked yet.',
+            skipped.length ? `Not asked, because they looked like repeats of earlier questions to the same person (if the earlier answer did not give the exact fact, ask for that fact with different key words, or ask another person):\n${skipped.slice(-12).map(x => `- [${x.persona_id}] ${x.question}`).join('\n')}` : '',
+            nudge,
             `Plan up to ${Math.min(6, left)} next questions (each under 400 characters). Set done=true with no questions when you know enough to build (every checklist area answered or clearly not applicable).`,
           ].filter(Boolean).join('\n\n'),
         });
@@ -119,15 +128,21 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
       });
     const p = plan.plan || { done: true, questions: [] };
     log('discovery.round', { order: order.order_id, round, n: p.questions?.length || 0, done: p.done });
-    if (!p.questions?.length) break;
+    const early = qa.length < minQuestions && nudges < 2;
+    if (!p.questions?.length && !early) break;
     for (const q of p.questions.slice(0, left)) {
       if (qa.length >= maxQuestions) break;
       // Near-repeats to the same person score nothing and teach nothing (11 near-repeats in Halden run 1).
-      if (qa.some(y => y.persona_id === q.persona_id && nearRepeat(y.question, q.question))) { log('discovery.skip_repeat', { persona: q.persona_id, question: q.question.slice(0, 120) }); continue; }
+      if (qa.some(y => y.persona_id === q.persona_id && nearRepeat(y.question, q.question))) { skipped.push(q); log('discovery.skip_repeat', { persona: q.persona_id, question: q.question.slice(0, 120) }); continue; }
       await askOne(q.persona_id, q.question, q.why, round);
     }
     await followRedirects(round);
-    if (p.done) break;
+    if (p.done || !p.questions?.length) {
+      if (!early) break;
+      nudges++;
+      nudge = `Not done yet: only ${qa.length} questions asked. Go through every rule and every policy page once more and ask its owner plainly: (1) the default when the customer names no remedy or leaves out a fact, (2) any exception or case they always handle differently (injury, gifts, damage on arrival, final sale, repeat customers, holidays), (3) any exact number not yet given (fees, windows, caps, limits). Skip what is already answered.`;
+      log('discovery.keep_going', { order: order.order_id, round, asked: qa.length, min: minQuestions });
+    }
   }
   writeConversationMarkdown(convRel, order, kind, qa);
   return { qa, view, tools, brief, people, convRel, documents, docText };
