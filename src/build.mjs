@@ -513,7 +513,9 @@ function recordRelease({ order, product, version, sha, kind, gateRecord, switchI
 export async function runNewProduct(order) {
   const fw = factoryWorld(order);
   const productId = order.product_id;
-  const slug = `${slugify(order.client_name)}-app`;
+  // One folder and one repository per product (per run): a shared "<client>-app" folder let a later run's builder
+  // patch the previous run's app instead of following the current prompt (contract check, 2026-12-18).
+  const slug = slugify(productId);
   const dir = path.join(config.home, 'work', slug);
   let product = products.upsert({ product_id: productId, client_name: order.client_name, slug, workdir: dir, run_id: order.run_id, last_order_id: order.order_id });
   assertBudget(order.run_id);
