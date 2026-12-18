@@ -75,7 +75,18 @@ export async function callModel(opts) {
           return r;
         } catch (e2) { log('codex.fallback_failed', { to: sub, reason: String(e2?.message || e2).slice(0, 200) }); }
       }
-      if (!config.models.openrouterKey || !(await openrouterAllowed(0.5))) throw e;
+      if (!config.models.openrouterKey || !(await openrouterAllowed(0.5))) {
+        // Over the OpenRouter cap (owner, 2026-12-18: keep a run under $2.75): Sonnet on the Claude subscription
+        // answers instead of failing the stage.
+        if (!sub && usableAccounts().length) {
+          r = await claudeCall({ ...opts, model: 'claude-sonnet-5-5', effort: opts.effort || 'medium' });
+          log('codex.fallback', { model: opts.model, to: 'claude-sonnet-5-5', reason: 'openrouter cap; ' + String(e?.message || e).slice(0, 160) });
+          r.duration_ms = Date.now() - t0;
+          if (opts.schema) r.json = r.json || parseJson(r.text);
+          return r;
+        }
+        throw e;
+      }
       log('codex.fallback', { model: opts.model, reason: String(e?.message || e).slice(0, 200) });
       r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, `openai/${opts.model}`, opts, 'openrouter');
       addOpenrouterSpend(r.cost_usd || 0);
