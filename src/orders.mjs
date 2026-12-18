@@ -8,6 +8,7 @@ import { log } from './log.mjs';
 
 const queue = [];
 let running = false;
+let current = null;
 
 // The answer depends only on the order, so a repeat of the same order_id gets the first answer word for word.
 const acceptedMessage = kind => kind === 'change' ? 'change accepted; building it beside the live version' : 'order accepted; discovery starts now';
@@ -63,6 +64,8 @@ export function orderStatus(order_id) {
 }
 
 function enqueue(orderId, urgent) {
+  // An order arriving while the startup resume runs was queued twice and built again after going live (contract check, 2026-12-18).
+  if (queue.includes(orderId) || current === orderId) return;
   if (urgent) queue.unshift(orderId); else queue.push(orderId);
   setImmediate(pump);
 }
@@ -71,9 +74,9 @@ async function pump() {
   if (running) return;
   const id = queue.shift();
   if (!id) return;
-  running = true;
+  running = true; current = id;
   const o = orders.get(id);
-  if (!o || o.state === 'failed') { running = false; setImmediate(pump); return; }
+  if (!o || o.state === 'failed') { running = false; current = null; setImmediate(pump); return; }
   try {
     if (o.kind === 'change') await runChange(o); else await runNewProduct(o);
   } catch (e) {
@@ -81,7 +84,7 @@ async function pump() {
     orders.updateRun(o, { state: 'failed', note });
     log('order.failed', { order: id, error: String(e?.stack || e).slice(0, 1500) });
   } finally {
-    running = false;
+    running = false; current = null;
     setImmediate(pump);
   }
 }
