@@ -161,7 +161,7 @@ test('an examiner call gets its own rules in full, the rest by title, and only t
 
 import { packRules } from '../src/examiner.mjs';
 test('examiner groups hold up to four rules and close early on long rule text', () => {
-  const mold = { rules: [['A', 100], ['B', 100], ['C', 100], ['D', 100], ['E', 100], ['F', 1500], ['G', 900], ['H', 900]].map(([id, n]) => ({ id, text: 'x'.repeat(n) })) };
+  const mold = { rules: [['A', 100], ['B', 100], ['C', 100], ['D', 100], ['E', 100], ['F', 1600], ['G', 900], ['H', 900]].map(([id, n]) => ({ id, text: 'x'.repeat(n) })) };
   assert.deepEqual(packRules(mold, mold.rules.map(r => r.id)).map(g => g.rules.join('')), ['ABCD', 'E', 'F', 'G', 'H']);
   assert.deepEqual(packRules(mold, ['A', 'B', 'C'], { max: 2 }).map(g => g.rules.join('')), ['AB', 'C']);
 });
