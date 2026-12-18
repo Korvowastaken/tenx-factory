@@ -138,6 +138,26 @@ export async function affectedByChange({ order, product, priorMold, mold, change
   return { rules, cross: !!res.json.cross_cutting };
 }
 
+/**
+ * Rules per examiner call. Each Codex call carries ~13k tokens of its own instructions plus the shared context, so few,
+ * larger calls cost much less (2 rules per call took 67% of a run's Codex input, 2026-12-18). A group holds up to
+ * TENX_EXAMINER_RULES_PER_CALL rules (default 4) and closes early once its rules' text passes
+ * TENX_EXAMINER_GROUP_CHARS (default 1600): long rules with many cases come in smaller groups, short ones in full groups.
+ * Sol's replies averaged ~5k output tokens for 2 rules, far under the call's limit.
+ */
+export function packRules(mold, ruleIds, { max = Math.max(1, Number(process.env.TENX_EXAMINER_RULES_PER_CALL || 4)), chars = Number(process.env.TENX_EXAMINER_GROUP_CHARS || 1600) } = {}) {
+  const len = id => { const r = (mold.rules || []).find(x => x.id === id); return String(r?.text || '').length + String(r?.title || '').length; };
+  const groups = [];
+  let cur = [], size = 0;
+  for (const id of ruleIds) {
+    const n = len(id);
+    if (cur.length && (cur.length >= max || size + n > chars)) { groups.push({ rules: cur }); cur = []; size = 0; }
+    cur.push(id); size += n;
+  }
+  if (cur.length) groups.push({ rules: cur });
+  return groups;
+}
+
 export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway, avoid = null, cross = null }) {
   const routing = loadRouting();
   const route = { ...routing.stages.examine, ...(config.sandbox ? routing.sandbox_overrides.examine : {}) };
@@ -157,9 +177,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
   // Rules per call: each Codex call carries ~13k tokens of its own instructions plus the shared context, so fewer,
   // larger calls cost much less (2 per call took 67% of a run's Codex input, 2026-12-18). A group whose answer is cut
   // off is retried one rule at a time below.
-  const per = Math.max(1, Number(process.env.TENX_EXAMINER_RULES_PER_CALL || 4));
-  const groups = [];
-  for (let i = 0; i < target.length; i += per) groups.push({ rules: target.slice(i, i + per) });
+  const groups = packRules(mold, target);
   if (cross ?? !missingRules) groups.push({ rules: [], cross: true });
 
   const one = g => stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: route.harness, model: route.model,
@@ -168,7 +186,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
       const priorFor = prior ? prior.checks.filter(c => g.cross ? !(c.rules || []).some(r => ruleIds.includes(r)) || /dup|503|inject|instruction|limit/i.test(c.id + c.title) : (c.rules || []).some(r => g.rules.includes(r))) : null;
       const res = await callModel({
         // No response_format: structured-output mode empties free-form objects (seen 2026-12-14); plain JSON text is parsed.
-        model: route.model, effort: route.effort, gateway, maxTokens: 24000, timeoutMs: 600000, system: EXAMINER_SYSTEM,
+        model: route.model, effort: route.effort, gateway, maxTokens: Math.min(48000, 16000 + 8000 * (g.rules.length || 3)), timeoutMs: 600000, system: EXAMINER_SYSTEM,
         user: [
           `Mold (the specification${g.cross ? '' : '; only the rules this call covers are given in full, other_rules lists the rest'}):\n${(g.cross ? moldYaml : YAML.stringify(moldFor(mold, g.rules))).slice(0, 40000)}`,
           `World tools and their input schemas:\n${JSON.stringify(toolSchemas).slice(0, 10000)}`,
@@ -198,8 +216,15 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
   };
   const results = await pool(groups);
   // A group whose answer was cut off or unparsable is retried one rule at a time.
-  const retry = groups.filter((g, i) => !results[i]?.json?.checks?.length && g.rules.length > 1).flatMap(g => g.rules.map(r => ({ rules: [r] })));
-  results.push(...await pool(retry));
+  // A group whose answer was cut off or unparsable is split in half and asked again, down to one rule per call.
+  let failed = groups.filter((g, i) => !results[i]?.json?.checks?.length && g.rules.length > 1);
+  while (failed.length) {
+    const halves = failed.flatMap(g => { const m = Math.ceil(g.rules.length / 2); return [{ rules: g.rules.slice(0, m) }, { rules: g.rules.slice(m) }]; });
+    log('examine.split', { product: product.product_id, groups: failed.map(g => g.rules.join(',')) });
+    const got = await pool(halves);
+    results.push(...got);
+    failed = halves.filter((g, i) => !got[i]?.json?.checks?.length && g.rules.length > 1);
+  }
   const checks = [];
   const mutating = new Set();
   const seen = new Set();
