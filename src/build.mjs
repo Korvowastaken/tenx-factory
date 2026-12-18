@@ -23,6 +23,7 @@ import { loadRouting } from './describe.mjs';
 import { appendJsonl, safeName } from './records.mjs';
 import { assertBudget } from './guards.mjs';
 import { log } from './log.mjs';
+import { isMoneyTool, amountRules, amountSuspects, amountFlag, reviewWithRetry } from './checkquality.mjs';
 
 const setState = (order, state, stageName, note) => {
   // A newer run that reused this order id supersedes this one: stop its work here (live contract check, 2026-12-16).
@@ -199,7 +200,7 @@ async function examineAndStore({ order, product, mold, dir, prior }) {
   return doc;
 }
 
-const REVIEW_SYSTEM = 'You are a second examiner reviewing holdout checks before any app is built. Each check tests an app written from the mold. For each check, keep it if its required calls and values follow from the mold and the Sim Hours facts. The harness already loosens reply, note and message counts to at least one and keeps only rule ids and the sign-off in text checks, so do not retract a check for wording, reply counts or the number of notes. Judge its core: which money moves and how much, approvals, whether the case is handed to a person or closed, and which order and customer. Retract it only if: that core is not implied by the mold; a helpdesk status value it requires is not one the status tool accepts; its fixtures leave out data the mold says the app must read; it contradicts itself; or it contradicts the Sim Hours facts (for example a ticket payload whose order_id is not the shop order number the payments tools use). Do not retract a check only because it is hard. Give each reason in at most 25 words. Answer with the JSON object only.';
+const REVIEW_SYSTEM = 'You are a second examiner reviewing holdout checks before any app is built. Each check tests an app written from the mold. For each check, keep it if its required calls and values follow from the mold and the Sim Hours facts. The harness already loosens reply, note and message counts to at least one and keeps only rule ids and the sign-off in text checks, so do not retract a check for wording, reply counts or the number of notes. Judge its core: which money moves and how much, approvals, whether the case is handed to a person or closed, and which order and customer. Retract it only if: that core is not implied by the mold; a helpdesk status value it requires is not one the status tool accepts; its fixtures leave out data the mold says the app must read; it contradicts itself; or it contradicts the Sim Hours facts (for example a ticket payload whose order_id is not the shop order number the payments tools use). Do not retract a check only because it is hard. Give each reason in at most 25 words. Answer with the JSON object only. A check with an amount_flag expects a payment or approval for exactly a whole amount from its fixtures while the mold has rules that can reduce or change amounts: work out the amount under each of those rules for this case (does it apply here, and with what arithmetic and rounding) and retract the check if its expected amount is wrong. A whole amount is right when no such rule applies to the case.';
 
 /**
  * Facts a judge of checks needs besides the mold: the values each tool argument allows and the Sim Hours notes.
@@ -213,15 +214,25 @@ function worldFacts(dir) {
   return `Allowed tool argument values (the world rejects any other; a check using one of these is right even when the mold does not name it):\n${allowed.join('\n') || '- none listed'}\n\nSim Hours facts:\n${contract.slice(0, 5000)}`;
 }
 
-/** Review new checks against the mold in small batches; retract wrong ones and refill rules left without a check. */
-async function reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples }) {
+/**
+ * Review new checks against the mold in small batches; retract wrong ones and refill rules left without a check.
+ * A batch that fails or leaves checks out is asked again, then one check at a time; a check still without a verdict is
+ * marked unreviewed (it then cannot block a release on its own, see src/gate.mjs). A check that pays a whole fixture
+ * amount while the mold has rules that can reduce amounts carries an amount_flag for the reviewer.
+ * `only` limits the review to those check ids; `refill` false skips the coverage refill.
+ */
+async function reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples, only = null, refill = true }) {
   const r = route('examine');
   const { callModel } = await import('./llm.mjs');
   const facts = worldFacts(dir);
-  const live = doc.checks.filter(c => !c.retracted);
-  const verdicts = [];
-  for (let i = 0; i < live.length; i += 6) {
-    const batch = live.slice(i, i + 6).map(({ id, rules, title, world, steps, expect }) => ({ id, rules, title, world, steps, expect }));
+  const live = doc.checks.filter(c => !c.retracted && (!only || only.includes(c.id)));
+  if (!live.length) return 0;
+  const aRules = amountRules(mold);
+  const flags = {};
+  for (const c of live) { const f = amountFlag(amountSuspects(c, mold, aRules), aRules); if (f) flags[c.id] = f; }
+  if (Object.keys(flags).length) log('review.amount_flags', { product: product.product_id, flagged: Object.keys(flags) });
+  const ask = async checks => {
+    const batch = checks.map(({ id, rules, title, world, steps, expect }) => ({ id, rules, title, world, steps, expect, ...(flags[id] ? { amount_flag: flags[id] } : {}) }));
     const res = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'examine', harness: r.harness, model: r.model, note: `review ${batch.map(c => c.id).join(',')}` },
       async () => {
         const out = await callModel({
@@ -231,24 +242,31 @@ async function reviewChecks({ order, product, mold, doc, dir, toolSchemas, sampl
         });
         return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
       }).catch(e => { log('review.batch_error', { error: String(e) }); return {}; });
-    verdicts.push(...(res.json?.verdicts || []));
-  }
+    return res.json?.verdicts || null;
+  };
+  const { verdicts, unreviewed } = await reviewWithRetry(live, ask);
   let retracted = 0;
   for (const v of verdicts) {
     const c = doc.checks.find(x => x.id === v.id);
     if (c && v.keep === false) { c.retracted = true; c.retract_reason = `review: ${v.reason}`; retracted++; }
   }
-  appendJsonl(`checks/${safeName(product.product_id)}.reviewed.jsonl`, { ts: new Date().toISOString(), run_id: order.run_id, mold_version: mold.mold_version, reviewed: live.length, retracted, verdicts });
-  log('review.done', { product: product.product_id, reviewed: live.length, retracted });
-  if (!retracted) return;
-  // D4: every rule keeps a check; replacements go through the same fixture validation.
+  for (const u of unreviewed) { const c = doc.checks.find(x => x.id === u.id); if (c) c.unreviewed = u.reason; }
+  appendJsonl(`checks/${safeName(product.product_id)}.reviewed.jsonl`, { ts: new Date().toISOString(), run_id: order.run_id, mold_version: mold.mold_version, reviewed: live.length, retracted, unreviewed, amount_flags: flags, verdicts });
+  log('review.done', { product: product.product_id, reviewed: live.length, verdicts: verdicts.length, retracted, unreviewed: unreviewed.length, amount_flags: Object.keys(flags).length });
+  if (!retracted || !refill) return retracted;
+  // D4: every rule keeps a check; replacements go through the same fixture validation and one review (no further refill).
   const missing = uncovered(mold, doc.checks.filter(c => !c.retracted));
   if (missing.length) {
     const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
     const v = validateFixtures(more.checks || [], samples);
+    doc.dropped = doc.dropped || [];
     doc.dropped.push(...v.dropped);
+    const before = new Set(doc.checks.map(c => c.id));
     addChecks(doc, v.kept);
+    const added = doc.checks.filter(c => !before.has(c.id)).map(c => c.id);
+    if (added.length) await reviewChecks({ order, product, mold, doc, dir, toolSchemas, samples, only: added, refill: false });
   }
+  return retracted;
 }
 
 /** Ask the examiner to re-read checks the builder failed twice; it may retract a check it got wrong. */
@@ -316,16 +334,17 @@ async function revalidateChecks({ order, product, dir, mold, checksDoc }) {
 // every failure is an omission: an expected action missing, with no money moved, no forbidden call and no extra side
 // effect in that check. Halden run 1 (2026-12-16) blocked every candidate at 40/41 (the app asked the customer instead of
 // acting) and would have shipped nothing; a missed action costs one case, an empty endpoint costs every case.
-const MONEY_TOOL = /refund|credit|pay|charge|transfer|exchange|replacement|label|void|capture/i;
-export function releasableWithGaps(record, max = Number(process.env.TENX_RELEASE_GAPS_MAX ?? 2)) {
+export function releasableWithGaps(record, max = Number(process.env.TENX_RELEASE_GAPS_MAX ?? 2), mold = null) {
   if (!record?.total || !record.failed || record.failed > max) return false;
-  const failed = (record.results || []).filter(r => !r.pass && !r.retracted);
+  const failed = (record.results || []).filter(r => !r.pass && !r.retracted && !r.waived);
   if (failed.length !== record.failed) return false;
+  // Money tools come from the mold first (src/checkquality.mjs); every trial's calls count, not only the first failure.
   return failed.every(r => (r.problems || []).length
     && (r.problems || []).every(p => /^expected \d+ effective \S+ call\(s\) matching .*, saw 0$/.test(p))
-    && !(r.what_the_app_did || []).some(c => MONEY_TOOL.test(c.tool || '')));
+    && !(r.what_the_app_did || []).some(c => isMoneyTool(c.tool || '', mold))
+    && !(r.tools_all || []).some(t => isMoneyTool(t, mold)));
 }
-const gapIds = record => (record.results || []).filter(r => !r.pass && !r.retracted).map(r => r.id);
+const gapIds = record => (record.results || []).filter(r => !r.pass && !r.retracted && !r.waived).map(r => r.id);
 
 async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBase, changeNote, startedAt = null }) {
   await revalidateChecks({ order, product, dir, mold, checksDoc });
@@ -358,8 +377,15 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
     const sha = await commitAndPush({ dir, slug: product.slug, message: commitMsg(`${changeNote ? 'Change' : 'Build'} ${version} from mold v${mold.mold_version}`, issue, order) });
     ledger({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'commit', harness: 'deterministic', model: null, outcome: 'ok', commit: sha, issue, note: `candidate ${version}` });
     setState(order, 'testing', 'evaluate', `gate on ${version} (${sha.slice(0, 7)})`);
-    const g = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'evaluate', harness: 'deterministic', model: null, issue },
+    let g = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, stage: 'evaluate', harness: 'deterministic', model: null, issue },
       async () => { const x = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order }); return { ...x, outcome: x.pass ? 'release' : 'block', commit: sha, note: `${x.record.passed}/${x.record.total} checks` }; });
+    // Checks the gate could not judge because the reader model was down tell the builder nothing: when they are the only
+    // failures, judge the same candidate again after a pause instead of spending a build round (peer harness, 2026-12-18).
+    for (let k = 0; k < 2 && !g.pass && !g.feedback.length && g.record.not_judged?.length; k++) {
+      log('gate.reader_down_regate', { product: product.product_id, version, not_judged: g.record.not_judged, try: k + 1 });
+      await new Promise(r => setTimeout(r, 60000));
+      g = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
+    }
     // No live checks means nothing the builder can fix: stop instead of spending rounds on "0 failed behaviours"
     // (live factory-contract-check, 2026-12-16: every check was dropped and six rounds ran for nothing).
     if (!g.record.total) return { failed: true, gate: g.record, reason: 'no usable holdout checks' };
@@ -390,6 +416,14 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
       for (const c of open) c.replaced = true;
       addChecks(checksDoc, v.kept.map(c => ({ ...c, id: `F-${c.id}`, fresh_for: open.map(o => o.id) })));
+      // Fresh checks skip the full review; those that pay a whole amount while amount rules exist get one (src/checkquality.mjs).
+      const aRules = amountRules(mold);
+      const flagged = aRules.length ? checksDoc.checks.filter(c => /^F-/.test(c.id) && !c.retracted && !c.reviewed_fresh && amountSuspects(c, mold, aRules).length).map(c => c.id) : [];
+      if (flagged.length) {
+        const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
+        await reviewChecks({ order, product, mold, doc: checksDoc, dir, toolSchemas, samples, only: flagged, refill: false }).catch(e => log('review.error', { error: String(e) }));
+        for (const c of checksDoc.checks) if (flagged.includes(c.id)) c.reviewed_fresh = true;
+      }
       await saveChecks(product.product_id, mold.mold_version, checksDoc);
       const g2 = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
       if (g2.pass) return { version, sha, gate: g2.record };
@@ -444,13 +478,13 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
         const again = await gate({ product, version: best.version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
         log('gate.final_retest', { product: product.product_id, version: best.version, passed: again.record.passed, total: again.record.total });
         if (again.pass) return { version: best.version, sha: best.sha, gate: again.record };
-        if (releasableWithGaps(again.record) && again.record.failed < g.record.failed) {
+        if (releasableWithGaps(again.record, undefined, mold) && again.record.failed < g.record.failed) {
           log('gate.release_with_gaps', { product: product.product_id, version: best.version, passed: again.record.passed, total: again.record.total, gaps: gapIds(again.record) });
           return { version: best.version, sha: best.sha, gate: again.record, gaps: gapIds(again.record) };
         }
         await git(dir, 'checkout', sha, '--', '.');
       }
-      if (releasableWithGaps(g.record)) {
+      if (releasableWithGaps(g.record, undefined, mold)) {
         log('gate.release_with_gaps', { product: product.product_id, version, passed: g.record.passed, total: g.record.total, gaps: gapIds(g.record) });
         return { version, sha, gate: g.record, gaps: gapIds(g.record) };
       }

@@ -7,6 +7,7 @@ import os from 'node:os';
 import { runChecks, stageForGate, uncovered, holdoutFile } from './examiner.mjs';
 import { appendJsonl, safeName } from './records.mjs';
 import { log } from './log.mjs';
+import { isMoneyTool } from './checkquality.mjs';
 
 export async function gate({ product, version, appDir, mold, checksDoc, moldVersion, order }) {
   const appCopy = await stageForGate(product.product_id, version, appDir);
@@ -14,24 +15,38 @@ export async function gate({ product, version, appDir, mold, checksDoc, moldVers
   const t0 = Date.now();
   const res = await runChecks({ productId: product.product_id, version, appCopy, checksFile });
   const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted));
-  const pass = res.failed === 0 && res.total > 0 && missing.length === 0;
+  // A check the review never judged (c.unreviewed) does not block on its own: its failure is waived when the app moved
+  // no money in any trial. Money moved in a failed check always blocks. A check the gate could not judge (reader model
+  // down, r.not_judged) blocks the release but is not shown to the builder as a fault.
+  const byId = id => checksDoc.checks.find(x => x.id === id) || {};
+  for (const r of res.results) {
+    if (r.pass || !byId(r.id).unreviewed || r.not_judged) continue;
+    const moved = [...(r.tools_all || []), ...((r.first_failure?.observed || []).map(o => o.tool))].some(t => isMoneyTool(t, mold));
+    if (!moved) r.waived = true;
+  }
+  const waived = res.results.filter(r => r.waived).map(r => r.id);
+  const notJudged = res.results.filter(r => r.not_judged).map(r => r.id);
+  const failed = res.failed - waived.length;
+  const pass = failed === 0 && res.total > 0 && missing.length === 0;
   const record = {
     ts: new Date().toISOString(), run_id: order.run_id, order_id: order.order_id, product_id: product.product_id, version, mold_version: moldVersion,
-    checks_sha256: checksDoc.sha256, total: res.total, passed: res.passed, failed: res.failed, uncovered_rules: missing,
+    checks_sha256: checksDoc.sha256, total: res.total, passed: res.passed, failed, uncovered_rules: missing,
+    waived_unreviewed: waived, not_judged: notJudged, reader_failures: res.reader_failures || 0,
     money_checks: res.results.filter(r => r.money).length, money_trials_each: 3, duration_ms: Date.now() - t0,
     verdict: pass ? 'release' : 'block',
     // A failed check also keeps what the builder is told (required behaviour, what the app did), never the expectation,
     // so a blocked run can be diagnosed from the record.
     results: res.results.map(r => ({ id: r.id, rules: r.rules, money: r.money, trials: r.trials, passes: r.passes, pass: r.pass,
+      ...(r.waived ? { waived: true } : {}), ...(r.not_judged ? { not_judged: true } : {}), ...(r.tools_all ? { tools_all: r.tools_all } : {}),
       ...(r.pass ? {} : { required_behaviour: (checksDoc.checks.find(x => x.id === r.id) || {}).builder_hint, what_the_app_did: r.first_failure?.observed,
         statuses: r.first_failure?.statuses, problems: r.first_failure?.problems }) })),
   };
   appendJsonl(`gates/${safeName(product.product_id)}.jsonl`, record);
-  log('gate.verdict', { product: product.product_id, version, verdict: record.verdict, passed: res.passed, total: res.total, missing });
+  log('gate.verdict', { product: product.product_id, version, verdict: record.verdict, passed: res.passed, total: res.total, missing, waived, not_judged: notJudged, reader_failures: record.reader_failures });
   // What the builder may see: which behaviours failed, in rule terms, and what its own app did. No expected values, no fixtures.
   // D6: the builder also gets the failed checks' INPUTS (deliveries and read fixtures), never their expectations.
   // Each disclosed check is logged and must be backed by fresh, undisclosed checks before release.
-  const feedback = res.results.filter(r => !r.pass).map(r => {
+  const feedback = res.results.filter(r => !r.pass && !r.waived && !r.not_judged).map(r => {
     const c = checksDoc.checks.find(x => x.id === r.id) || {};
     const fixtures = Object.fromEntries(Object.entries(c.world || {}).map(([tool, fxs]) => [tool, (fxs || []).map(f => ({ when: f.when, ...(f.result ? { result: f.result } : {}), ...(f.error ? { error: f.error, fail_times: f.fail_times } : {}) }))]));
     return { check: r.id, rules: r.rules, required_behaviour: c.builder_hint || c.title,

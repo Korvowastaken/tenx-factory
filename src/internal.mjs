@@ -36,6 +36,8 @@ async function readText(body) {
     });
     ledger({ run_id: product?.run_id, product_id: body.product_id, stage: 'reader', harness: 'llm-call', model: r.model, tokens: r.usage,
       cost_usd: r.cost_usd, duration_ms: r.duration_ms, outcome: r.json ? 'ok' : 'unparsed', note: `request ${body.request_id} v${body.version}` });
+    // An unreadable answer is a failed reading, not "nothing stated": the app still gets null, and the gate counts it.
+    if (r.json == null) throw new Error('reader answer did not parse');
     return r.json;
   } finally { releaseSlot(); }
 }

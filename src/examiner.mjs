@@ -3,6 +3,7 @@
 //   VPS: /srv/tenx-holdouts/<product>/checks.vN.json, owned by the tenx-examiner Unix user, mode 0700.
 //   Builders run in bubblewrap with that path hidden (src/builder.mjs).
 import { moneyUnitFromText } from './moneyunit.mjs';
+import { amountRules } from './checkquality.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -58,9 +59,10 @@ function holdoutFile(productId, moldVersion) { return path.join(config.holdoutDi
 export function asExaminer(cmd, args, { input = null, timeoutMs = 300000 } = {}) {
   // sudo resets the environment, so the reader URL is passed through `env` explicitly (without it the app under test has no reader).
   const harnessUrl = `HARNESS_URL=http://127.0.0.1:${config.internalPort}`;
+  const readerRetries = `TENX_READER_RETRIES=${process.env.TENX_GATE_READER_RETRIES || 1}`;
   const [c, a] = config.sandbox
-    ? ['setpriv', [`--reuid=${EXAMINER_USER}`, `--regid=${EXAMINER_USER}`, '--init-groups', '--', 'env', harnessUrl, cmd, ...args]]
-    : ['sudo', ['-n', '-u', EXAMINER_USER, '--', 'env', harnessUrl, cmd, ...args]];
+    ? ['setpriv', [`--reuid=${EXAMINER_USER}`, `--regid=${EXAMINER_USER}`, '--init-groups', '--', 'env', harnessUrl, readerRetries, cmd, ...args]]
+    : ['sudo', ['-n', '-u', EXAMINER_USER, '--', 'env', harnessUrl, readerRetries, cmd, ...args]];
   return new Promise((resolve, reject) => {
     const ch = spawn(c, a, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HARNESS_URL: `http://127.0.0.1:${config.internalPort}` } });
     let out = '', err = '';
@@ -96,6 +98,10 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
   let contractNotes = '';
   try { contractNotes = fs.readFileSync(path.join(ROOT, 'kit', 'CONTRACT.md'), 'utf8'); } catch {}
   const ruleIds = (mold.rules || []).map(r => r.id);
+  // Rules that can make a payment differ from the whole amount paid (fees, deductions, pro-rating, ...): both the
+  // examiner and the review missed a fee on whole-amount refunds in a peer harness (2026-12-18).
+  const aRules = amountRules(mold);
+  const amountNote = aRules.length ? `Rules that can change an amount: ${aRules.map(r => `${r.id}: ${r.text}`).join(' | ')}. For every expected payment, credit or approval amount, decide for this scenario whether each of these applies and compute the amount with it; an amount equal to the whole price or amount paid is right only when none applies.` : '';
   const target = missingRules || ruleIds;
   const groups = [];
   for (let i = 0; i < target.length; i += 2) groups.push({ rules: target.slice(i, i + 2) });
@@ -114,6 +120,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
           samples ? `Sample payloads from the practice copy (use these exact shapes in fixtures):\n${JSON.stringify(samples).slice(0, 8000)}` : '',
           `Sim Hours facts the app must follow (use them in fixtures and expectations):\n${contractNotes.slice(0, 5000)}`,
           `MONEY UNIT of this world: ${moneyUnit}. Every amount in fixtures (prices, paid, refunded) and in expected tool arguments must be in ${moneyUnit}${moneyUnit === 'cents' ? ' (integers: $172.00 is 17200)' : ''}. Mold parameters are in dollars unless the mold says otherwise.`,
+          amountNote,
           `Check format:\n${CHECK_DSL}`,
           g.cross
             ? `Write 5-7 checks for these cross-cutting behaviours: ${CROSS_CUTTING}. List in "rules" every mold rule each check depends on.`

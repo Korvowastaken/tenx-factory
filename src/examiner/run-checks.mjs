@@ -14,6 +14,9 @@ const repeatMoney = Number(opt('--repeat-money') || 3);
 const only = opt('--only')?.split(',');
 
 const { createRuntime } = await import(pathToFileURL(path.join(appDir, 'kit', 'runtime.mjs')).href);
+// The same module instance the runtime uses: counts readings that failed (older kits have no readerStats).
+const { readerStats = null } = await import(pathToFileURL(path.join(appDir, 'kit', 'reader.mjs')).href).catch(() => ({}));
+const readerFails = () => readerStats?.failures || 0;
 const policy = JSON.parse(fs.readFileSync(path.join(appDir, 'app', 'policy.json'), 'utf8'));
 const checksDoc = JSON.parse(fs.readFileSync(checksFile, 'utf8'));
 const checks = (checksDoc.checks || []).filter(c => !c.retracted && (!only || only.includes(c.id)));
@@ -31,6 +34,7 @@ let toolSchemas = null;
 try { toolSchemas = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(appDir, 'docs', 'world-tools.json'), 'utf8')).map(t => [t.name, t.input || t.inputSchema])); } catch {}
 
 async function runOnce(check, trial) {
+  const fails0 = readerFails();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), `chk-${check.id}-`));
   const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [], samples: checksDoc.samples || null, toolSchemas });
   const logic = await import(pathToFileURL(path.join(appDir, 'app', 'logic.mjs')).href + `?t=${check.id}-${trial}`);
@@ -73,20 +77,33 @@ async function runOnce(check, trial) {
   if (ex.max_effective_calls != null && world.effective.length > ex.max_effective_calls) problems.push(`expected at most ${ex.max_effective_calls} side effects, saw ${world.effective.length}`);
   fs.rmSync(stateDir, { recursive: true, force: true });
   return {
-    pass: problems.length === 0, problems, statuses,
+    pass: problems.length === 0, problems, statuses, reader_down: readerFails() > fails0, tools: [...new Set(world.effective.map(e => e.tool))],
     observed: world.effective.map(e => ({ tool: e.tool, args: Object.fromEntries(Object.entries(e.args).filter(([k]) => k !== 'idempotency_key').map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 160) : v])) })),
   };
 }
 
-const results = [];
-for (const check of checks) {
+async function runCheck(check) {
   const trials = check.money ? repeatMoney : 1;
   const runs = [];
   for (let t = 0; t < trials; t++) {
     try { runs.push(await runOnce(check, t)); }
-    catch (e) { runs.push({ pass: false, problems: [`check crashed: ${String(e?.message || e).slice(0, 200)}`], statuses: [], observed: [] }); }
+    catch (e) { runs.push({ pass: false, problems: [`check crashed: ${String(e?.message || e).slice(0, 200)}`], statuses: [], observed: [], tools: [] }); }
   }
-  results.push({ id: check.id, rules: check.rules, title: check.title, money: !!check.money, trials, pass: runs.every(r => r.pass), passes: runs.filter(r => r.pass).length, first_failure: runs.find(r => !r.pass) || null });
+  const failing = runs.filter(r => !r.pass);
+  return { id: check.id, rules: check.rules, title: check.title, money: !!check.money, trials, pass: !failing.length, passes: runs.length - failing.length,
+    first_failure: failing[0] || null, reader_down: failing.some(r => r.reader_down),
+    // Every side-effect tool any failing trial called, so a wrong payment in a later trial is not missed.
+    tools_all: [...new Set(failing.flatMap(r => r.tools || []))] };
+}
+
+const results = [];
+for (const check of checks) results.push(await runCheck(check));
+// Checks that failed while the reader model was down run once more at the end; if the reader is still down they are
+// not judged (they block a release but tell the builder nothing).
+for (let i = 0; i < results.length; i++) {
+  if (results[i].pass || !results[i].reader_down) continue;
+  const again = await runCheck(checks.find(c => c.id === results[i].id));
+  results[i] = again.pass || !again.reader_down ? again : { ...again, not_judged: true };
 }
 const passed = results.filter(r => r.pass).length;
-process.stdout.write(JSON.stringify({ total: results.length, passed, failed: results.length - passed, results }) + '\n');
+process.stdout.write(JSON.stringify({ total: results.length, passed, failed: results.length - passed, reader_failures: readerFails(), results }) + '\n');

@@ -40,22 +40,34 @@ export function sanitizeRead(value, schema) {
   return out;
 }
 
-export function createReader({ q, productId, version, harnessUrl = process.env.HARNESS_URL, timeoutMs = 30000 }) {
+// Readings that failed (the reader model or its endpoint was down, not a real "nothing stated"). The gate's check
+// runner reads this to tell a reader outage from an app fault (peer harness idea, 2026-12-18).
+export const readerStats = { failures: 0 };
+
+export function createReader({ q, productId, version, harnessUrl = process.env.HARNESS_URL, timeoutMs = 30000,
+  retries = Number(process.env.TENX_READER_RETRIES || 0), retryWaitMs = Number(process.env.TENX_READER_RETRY_WAIT_MS || 3000) }) {
   return async function read({ text, schema, instructions = '', requestId }) {
     const h = crypto.createHash('sha256').update(JSON.stringify([text, schema, instructions])).digest('hex');
     const hit = q.readGet.get(h);
     if (hit) return sanitizeRead(JSON.parse(hit.v), schema);
     if (!harnessUrl) return null;
-    try {
-      const r = await fetch(`${harnessUrl}/internal/read`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ product_id: productId, version, request_id: requestId, text, schema, instructions }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!r.ok) return null;
-      const { value } = await r.json();
-      if (value != null) q.readSet.run(h, JSON.stringify(value));
-      return sanitizeRead(value ?? null, schema);
-    } catch { return null; }
+    // Live apps answer at once (retries 0); the gate retries a failed reading (TENX_READER_RETRIES, set by asExaminer).
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const r = await fetch(`${harnessUrl}/internal/read`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ product_id: productId, version, request_id: requestId, text, schema, instructions }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (r.ok) {
+          const { value } = await r.json();
+          if (value != null) q.readSet.run(h, JSON.stringify(value));
+          return sanitizeRead(value ?? null, schema);
+        }
+      } catch {}
+      // After several failures the reader is down: stop retrying so an outage does not multiply the gate's time.
+      if (attempt >= (readerStats.failures >= 5 ? 0 : retries)) { readerStats.failures++; return null; }
+      await new Promise(res => setTimeout(res, retryWaitMs));
+    }
   };
 }
