@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from './config.mjs';
 import { openrouterAllowed, addOpenrouterSpend } from './guards.mjs';
+import { loadRouting, freeModels } from './describe.mjs';
 import { log } from './log.mjs';
 
 export class ModelUnavailable extends Error {}
@@ -54,6 +55,7 @@ export async function callModel(opts) {
       : await openaiCall(gw.openaiBaseUrl, gw.apiKey, gatewayModel(gw, kind), opts, 'gateway');
   } else if (opts.model.includes('/')) {
     if (!config.models.openrouterKey) throw new ModelUnavailable('no OpenRouter key');
+    if (freeModels() && (opts.model.endsWith(':free') || opts.model === 'openrouter/free')) return freeCall(opts, t0);
     if (!(await openrouterAllowed(0.02))) {
       if (usableAccounts().length) return subscriptionFallback(opts, t0, 'OpenRouter daily cap reached');
       throw new ModelUnavailable('OpenRouter daily cap reached');
@@ -111,6 +113,31 @@ async function subscriptionFallback(opts, t0, why) {
   r.duration_ms = Date.now() - t0;
   if (opts.schema) r.json = r.json || parseJson(r.text);
   return r;
+}
+
+// Free profile: the model asked for, then the rest of routing.yaml's free chain, each retried after a pause on a
+// rate limit or outage. Never a paid model or a subscription.
+async function freeCall(opts, t0) {
+  const chain = [opts.model, ...((loadRouting().free_profile?.chain) || []).filter(m => m !== opts.model)];
+  let last;
+  for (const model of chain) {
+    for (let i = 0; i < 3; i++) {
+      try {
+        const r = await openaiCall('https://openrouter.ai/api/v1', config.models.openrouterKey, model, opts, 'openrouter');
+        r.duration_ms = Date.now() - t0;
+        if (opts.schema) r.json = r.json || parseJson(r.text);
+        if (opts.schema && !r.json && i < 2) { last = new Error(`${model} answer did not parse`); continue; }
+        if (model !== opts.model) log('free.fallback', { model: opts.model, to: model });
+        return r;
+      } catch (e) {
+        last = e;
+        if (!/\b(429|5\d\d)\b|rate|timeout|abort/i.test(String(e?.message || e))) break;
+        await new Promise(res => setTimeout(res, [4000, 12000, 0][i]));
+      }
+    }
+  }
+  log('free.failed', { model: opts.model, reason: String(last?.message || last).slice(0, 200) });
+  throw last;
 }
 
 export function parseJson(text) {

@@ -62,3 +62,18 @@ sandbox_overrides:   # Final 2: models only through SIMHOURS_MODEL_* (OpenAI- an
   change-code: { model: gateway-openai-default }
   examine: { model: gateway-anthropic-default }
   reader: { model: gateway-openai-small }
+
+# Opt-in, TENX_FREE_MODELS=1 (owner, 2026-12-18): every stage on OpenRouter's free models, no Codex or Claude
+# subscription and no paid fallback. Checked that day: GLM 5.3 answers structured calls and drives Claude Code as the
+# builder; Nemotron Ultra and Gemma 4 were often rate-limited upstream, so calls walk the chain below on a 429 or 5xx.
+# The examiner starts on another family (Nemotron) so the checks stay a second opinion when it is available.
+free_profile:
+  chain: [z-ai/glm-5.3:free, nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free]
+  stages:
+    discover: { harness: llm-call, model: z-ai/glm-5.3:free }
+    analyse: { harness: claude-code, model: z-ai/glm-5.3:free }
+    implement: { harness: claude-code, model: z-ai/glm-5.3:free, escalate: { model: z-ai/glm-5.3:free, effort: high, after_gate_failures: 1 } }
+    change-code: { harness: claude-code, model: z-ai/glm-5.3:free }
+    examine: { harness: llm-call, model: nvidia/nemotron-3-ultra-550b-a55b:free }
+    reader: { harness: llm-call, model: z-ai/glm-5.3:free }
+

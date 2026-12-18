@@ -138,7 +138,7 @@ async function runClaudeBuilderOnce({ workdir, prompt, model, effort, timeoutMs,
   if (viaOpenRouter) {
     // Paid per token from the OpenRouter key, so the owner's daily cap applies before each builder session.
     if (!config.models.openrouterKey) throw new Error('builder model needs OpenRouter, but no OPENROUTER_API_KEY is set');
-    if (!(await openrouterAllowed(0.5))) throw new Error('OpenRouter daily cap reached; builder not started');
+    if (!model.endsWith(':free') && !(await openrouterAllowed(0.5))) throw new Error('OpenRouter daily cap reached; builder not started');
     Object.assign(env, { ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_AUTH_TOKEN: config.models.openrouterKey, ANTHROPIC_API_KEY: '' });
   }
   const r = await runClaude(args, prompt, timeoutMs, { wrap: sandboxWrap(workdir), cwd: workdir, env });
