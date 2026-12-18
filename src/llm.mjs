@@ -168,7 +168,7 @@ async function codexCall(opts) {
   (await import('./builder.mjs')).assertCodexCaps();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tenx-codex-'));
   const out = path.join(dir, 'last.txt');
-  const args = ['exec', '--skip-git-repo-check', '-m', opts.model, '-c', `model_reasoning_effort=${opts.effort || 'low'}`, '-c', 'mcp_servers={}', ...codexMcpOff(),
+  const args = ['exec', '--skip-git-repo-check', '-m', opts.model, '-c', `model_reasoning_effort=${opts.effort || 'low'}`, '-c', 'mcp_servers={}', ...codexMcpOff(), '-c', 'approval_policy="never"',
     '--sandbox', 'read-only', '--json', '-C', dir, '--output-last-message', out];
   if (opts.schema) { fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify(strictify(opts.schema))); args.push('--output-schema', path.join(dir, 'schema.json')); }
   const prompt = (opts.system ? opts.system + '\n\n' : '') + opts.user + (opts.schema ? '\n\nYour final message must be only the JSON object.' : '');
