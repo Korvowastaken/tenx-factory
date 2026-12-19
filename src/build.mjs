@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
 import { config, ROOT } from './config.mjs';
-import { orders, products, versions, kvGet, kvSet } from './store.mjs';
+import { orders, products, versions, kvGet, kvSet, deliveries } from './store.mjs';
 import { factoryWorld } from './worldfactory.mjs';
 import { discover } from './discovery.mjs';
 import { writeMold, compilePolicy, diffMolds, moldChanges } from './mold.mjs';
@@ -17,7 +17,8 @@ import { runBuilder } from './builder.mjs';
 import { probeWorld } from './probe.mjs';
 import { builderGuide } from './guide.mjs';
 import { createProductRepo, openIssue, closeIssue, commitAndPush, commitOnRemote, git } from './repo.mjs';
-import { startVersion, promote, liveTarget } from './deploy.mjs';
+import { startVersion, promote, liveTarget, stateDir } from './deploy.mjs';
+import { readAudit, liveShapes, liveCases, withLiveShapes, liveFixNote, REVIEW_SCHEMA as LIVE_REVIEW_SCHEMA, REVIEW_SYSTEM as LIVE_REVIEW_SYSTEM, worthFixing } from './livereview.mjs';
 import { stage, ledger } from './ledger.mjs';
 import { loadRouting } from './describe.mjs';
 import { appendJsonl, safeName } from './records.mjs';
@@ -707,6 +708,12 @@ export async function runChange(order) {
   products.upsert({ product_id: product.product_id, mold_version: moldVersion });
   appendJsonl(`changes/${safeName(product.product_id)}.jsonl`, { ts: new Date().toISOString(), run_id: order.run_id, order_id: order.order_id, mold_from: prior.mold_version, mold_to: moldVersion, diff });
 
+  // Real record shapes seen since go-live go to the builder through docs/world.md (src/livereview.mjs).
+  try {
+    const shapes = liveShapes(readAudit(path.join(stateDir(product.product_id), 'audit.jsonl')));
+    const f = path.join(dir, 'docs', 'world.md');
+    if (Object.keys(shapes).length && fs.existsSync(f)) { fs.writeFileSync(f, withLiveShapes(fs.readFileSync(f, 'utf8'), shapes)); log('change.live_shapes', { order: order.order_id, tools: Object.keys(shapes) }); }
+  } catch (e) { log('change.live_shapes_error', { error: String(e) }); }
   const prevChecks = await readHoldout(holdoutFile(product.product_id, prior.mold_version)).catch(() => null);
   const changeNote = `${order.request_text}\nParameters changed: ${JSON.stringify(diff.changed)}`;
   setState(order, 'building', diff.parametersOnly ? 'change-params' : 'change-code', diff.parametersOnly ? 'parameters only: compiled into policy.json' : 'builder changing the logic');
@@ -735,4 +742,74 @@ export async function runChange(order) {
   orders.updateRun(order, { release_json: JSON.stringify(release) });
   await closeIssue({ slug, number: iChange.number, comment: `Live as ${res.version} (${res.sha}); switched from ${sw.from}.` });
   setState(order, 'live', 'live', `change live as ${res.version}`);
+}
+
+/**
+ * One correction round after go-live (src/livereview.mjs says why). Reviews the first live deliveries of a new product
+ * against the mold; if enough were wrong, gives the builder the real record shapes and the wrong cases, gates the result
+ * on the same holdout checks and switches blue-green. Never touches the order's state: the live version keeps serving
+ * whatever happens here, and a change order for the product takes precedence (this round then only records the shapes).
+ */
+export async function runLiveFix(order) {
+  const product = products.get(order.product_id);
+  if (!product || !product.live_version) { log('livefix.skip', { order: order.order_id, reason: 'no live version' }); return; }
+  if (orders.get(order.order_id)?.state !== 'live') { log('livefix.skip', { order: order.order_id, reason: 'order no longer live' }); return; }
+  const productId = product.product_id;
+  const dir = product.workdir;
+  const live = product.live_version;
+  const events = readAudit(path.join(stateDir(productId), 'audit.jsonl'));
+  const shapes = liveShapes(events);
+  // The shapes help every later build of this product, a change order's included.
+  if (Object.keys(shapes).length) {
+    const f = path.join(dir, 'docs', 'world.md');
+    try { fs.writeFileSync(f, withLiveShapes(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '', shapes)); } catch (e) { log('livefix.shapes_error', { error: String(e) }); }
+  }
+  const changePending = orders.pending().some(o => o.product_id === productId && o.kind === 'change');
+  if (changePending) { log('livefix.skip', { order: order.order_id, reason: 'change order pending', shapes: Object.keys(shapes) }); return; }
+  const cases = liveCases(deliveries.forRun(order.run_id), events, { productId, max: 12 });
+  if (cases.length < 3) { log('livefix.skip', { order: order.order_id, reason: 'too few cases', cases: cases.length }); return; }
+
+  const moldFile = fs.readFileSync(path.join(dir, 'mold', 'CURRENT'), 'utf8').trim();
+  const mold = YAML.parse(fs.readFileSync(path.join(dir, 'mold', moldFile), 'utf8'));
+  const r = route('examine');
+  const { callModel } = await import('./llm.mjs');
+  const review = await stage({ run_id: order.run_id, order_id: order.order_id, product_id: productId, stage: 'examine', harness: r.harness, model: r.model, note: `live review of ${cases.length} cases on ${live}` },
+    async () => {
+      const out = await callModel({ model: r.model, effort: r.effort, gateway: gatewayOf(order), maxTokens: 8000, schema: LIVE_REVIEW_SCHEMA, system: LIVE_REVIEW_SYSTEM,
+        user: `Mold:\n${YAML.stringify(mold).slice(0, 30000)}\n\n${worldFacts(dir)}\n\nLive record shapes:\n${JSON.stringify(shapes).slice(0, 4000)}\n\nCases:\n${JSON.stringify(cases).slice(0, 30000)}` });
+      return { ...out, outcome: out.json ? 'ok' : 'unparsed' };
+    }).catch(e => { log('livefix.review_error', { error: String(e) }); return null; });
+  const verdicts = review?.json?.cases || [];
+  const { wrong, fix } = worthFixing(verdicts, cases.length);
+  appendJsonl(`gates/${safeName(productId)}.live-review.jsonl`, { ts: new Date().toISOString(), run_id: order.run_id, version: live, reviewed: cases.length, wrong });
+  log('livefix.review', { order: order.order_id, version: live, reviewed: cases.length, wrong: wrong.length, fix });
+  if (!fix) return;
+  // A change order that arrived during the review wins; leave the workspace as it is.
+  if (orders.pending().some(o => o.product_id === productId && o.kind === 'change')) { log('livefix.skip', { order: order.order_id, reason: 'change order arrived' }); return; }
+
+  const checksDoc = await readHoldout(holdoutFile(productId, mold.mold_version));
+  const note = liveFixNote(wrong, shapes);
+  const iFix = await openIssue({ slug: product.slug, dir, title: `Live fix of ${live}: ${wrong.length} wrong decisions in the first ${cases.length} live cases`,
+    body: `Run ${order.run_id}.\n\n${wrong.map(w => `- ${w.request_id}: ${w.problem}`).join('\n')}` }).catch(() => ({ number: 0 }));
+  const restore = async () => { await git(dir, 'checkout', `v${live}`, '--', '.').catch(e => log('livefix.restore_error', { error: String(e) })); };
+  try {
+    await implement({ order, product, dir, issue: iFix.number, mold, changeNote: note });
+    const [maj, min] = live.split('-')[0].split('.');
+    const res = await gateLoop({ order, product, dir, mold, checksDoc, issue: iFix.number, versionBase: `${maj}.${min}.1`, changeNote: note, startedAt: Date.now() });
+    if (res.failed) { log('livefix.blocked', { order: order.order_id, passed: res.gate?.passed, total: res.gate?.total }); await restore(); return; }
+    if (products.get(productId)?.live_version !== live || orders.pending().some(o => o.product_id === productId && o.kind === 'change')) {
+      log('livefix.skip', { order: order.order_id, reason: 'superseded before deploy' }); await restore(); return;
+    }
+    await git(dir, 'tag', '-f', `v${res.version}`); await git(dir, 'push', '-q', '-f', 'origin', `v${res.version}`).catch(() => {});
+    if (!(await commitOnRemote({ dir, slug: product.slug, sha: res.sha }))) throw new Error('live fix commit is not on the remote');
+    await stage({ run_id: order.run_id, order_id: order.order_id, product_id: productId, stage: 'deploy', harness: 'deterministic', issue: iFix.number },
+      async () => { await deployVersion({ order, product, dir, version: res.version, sha: res.sha }); return { commit: res.sha }; });
+    const sw = await promote(productId, res.version);
+    recordRelease({ order, product, version: res.version, sha: res.sha, kind: 'live-fix', gateRecord: res.gate, switchInfo: sw });
+    log('livefix.live', { order: order.order_id, from: live, to: res.version, gate: `${res.gate.passed}/${res.gate.total}` });
+    if (iFix.number) await closeIssue({ slug: product.slug, number: iFix.number, comment: `Live as ${res.version} (${res.sha}).` }).catch(() => {});
+  } catch (e) {
+    log('livefix.error', { order: order.order_id, error: String(e?.stack || e).slice(0, 800) });
+    await restore();
+  }
 }

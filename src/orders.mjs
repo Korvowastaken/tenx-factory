@@ -1,7 +1,9 @@
 // submit_order / order_status. Orders are stored first, answered at once, and worked in the background.
 // The same order_id twice is one order. Builds run one at a time (memory); a change order jumps the queue.
 import { orders, products } from './store.mjs';
-import { runNewProduct, runChange, newProductId } from './build.mjs';
+import { runNewProduct, runChange, runLiveFix, newProductId } from './build.mjs';
+import { deliveries } from './store.mjs';
+import { readyForReview } from './livereview.mjs';
 import { BudgetExceeded } from './guards.mjs';
 import { appendJsonl } from './records.mjs';
 import { log } from './log.mjs';
@@ -70,15 +72,42 @@ function enqueue(orderId, urgent) {
   setImmediate(pump);
 }
 
+// After a new product goes live, one review of its first live deliveries is queued (src/build.mjs runLiveFix).
+// TENX_LIVE_FIX=0 turns it off. It runs through the same one-at-a-time queue, behind any change order.
+const LIVE = 'live:';
+function scheduleLiveFix(o) {
+  if (process.env.TENX_LIVE_FIX === '0') return;
+  const t0 = Date.now();
+  const timer = setInterval(() => {
+    try {
+      const n = deliveries.forRun(o.run_id).filter(d => d.product_id === o.product_id && d.status && d.status !== 'in_flight').length;
+      const waited = Date.now() - t0;
+      if (readyForReview(n, waited) || waited > 40 * 60000) {
+        clearInterval(timer);
+        if (n < 3) { log('livefix.skip', { order: o.order_id, reason: 'too little traffic', cases: n }); return; }
+        log('livefix.queued', { order: o.order_id, cases: n, waited_s: Math.round(waited / 1000) });
+        enqueue(LIVE + o.order_id, false);
+      }
+    } catch (e) { clearInterval(timer); log('livefix.schedule_error', { error: String(e) }); }
+  }, 60000);
+  timer.unref?.();
+}
+
 async function pump() {
   if (running) return;
   const id = queue.shift();
   if (!id) return;
   running = true; current = id;
+  if (id.startsWith(LIVE)) {
+    try { const o = orders.get(id.slice(LIVE.length)); if (o) await runLiveFix(o); }
+    catch (e) { log('livefix.error', { order: id, error: String(e?.stack || e).slice(0, 800) }); }
+    finally { running = false; current = null; setImmediate(pump); }
+    return;
+  }
   const o = orders.get(id);
   if (!o || o.state === 'failed') { running = false; current = null; setImmediate(pump); return; }
   try {
-    if (o.kind === 'change') await runChange(o); else await runNewProduct(o);
+    if (o.kind === 'change') await runChange(o); else { await runNewProduct(o); if (orders.get(id)?.state === 'live') scheduleLiveFix(o); }
   } catch (e) {
     const note = e instanceof BudgetExceeded ? `stopped: ${e.message}` : `failed: ${String(e?.message || e).slice(0, 300)}`;
     orders.updateRun(o, { state: 'failed', note });

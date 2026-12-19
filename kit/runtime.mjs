@@ -171,6 +171,8 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           // The first real record of each read tool: field names and value types only, never values, so the next
           // build can read the live shape (Larkspur run 2: every meal price was "not verifiable" and nobody knew why).
           if (!seenShapes.has(tool)) { seenShapes.add(tool); try { note('record.shape', { tool, shape: shapeOf(res) }); } catch {} }
+          // What the app read, so the harness can review its first live decisions against what it saw (trimmed).
+          try { note('read', { tool, args: summarize(args), result: JSON.stringify(res ?? null).slice(0, 1500) }); } catch {}
           return tolerant(res, nounOf(tool));
         }
         catch (e) { if (e?.transient !== false) trail.readFailures = (trail.readFailures || 0) + 1; throw e; }
