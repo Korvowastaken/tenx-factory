@@ -118,9 +118,12 @@ export function itemName(line) {
 /** The unit price of an item line in world units, or null; prefers fields naming a unit price over line totals. */
 export function itemPrice(line) {
   if (!isRecord(line)) return null;
-  const keys = Object.keys(line).filter(k => PRICE_KEYS.test(k) && typeof line[k] === 'number');
+  // Prices may come as numbers, numeric strings ("12.50") or small objects ({amount: 1250, currency}).
+  const num = v => typeof v === 'number' ? v : typeof v === 'string' && /^\s*\$?\d+(\.\d+)?\s*$/.test(v) ? Number(v.replace(/[$\s]/g, ''))
+    : isRecord(v) ? (typeof v.amount === 'number' ? v.amount : typeof v.value === 'number' ? v.value : typeof v.cents === 'number' ? v.cents : null) : null;
+  const keys = Object.keys(line).filter(k => PRICE_KEYS.test(k) && num(line[k]) != null);
   const pick = keys.find(k => /unit|price/i.test(k) && !/total/i.test(k)) ?? keys.find(k => !/total/i.test(k)) ?? null;
-  return pick == null ? null : line[pick];
+  return pick == null ? null : num(line[pick]);
 }
 /** The quantity of an item line, default 1. */
 export function itemQty(line) {

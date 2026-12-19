@@ -166,7 +166,13 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
       productId, version, policy, delivery,
       now: new Date(delivery.virtual_now || Date.now()), virtualNow: delivery.virtual_now,
       call: async (tool, args) => {   // reads only; use effect() for anything that changes the world
-        try { return tolerant(await world.call(tool, args), nounOf(tool)); }
+        try {
+          const res = await world.call(tool, args);
+          // The first real record of each read tool: field names and value types only, never values, so the next
+          // build can read the live shape (Larkspur run 2: every meal price was "not verifiable" and nobody knew why).
+          if (!seenShapes.has(tool)) { seenShapes.add(tool); try { note('record.shape', { tool, shape: shapeOf(res) }); } catch {} }
+          return tolerant(res, nounOf(tool));
+        }
         catch (e) { if (e?.transient !== false) trail.readFailures = (trail.readFailures || 0) + 1; throw e; }
       },
       effect, approvals, state, money: ctxMoney, dates,
@@ -205,6 +211,17 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
   }
 
   return { deliver };
+}
+
+const seenShapes = new Set();
+/** Field names and value types of a record, two levels deep, with no values (lists show their first entry). */
+function shapeOf(v, depth = 0) {
+  if (Array.isArray(v)) return v.length ? [shapeOf(v[0], depth)] : [];
+  if (v && typeof v === 'object') {
+    if (depth > 3) return 'object';
+    const o = {}; for (const [k, x] of Object.entries(v).slice(0, 40)) o[k] = shapeOf(x, depth + 1); return o;
+  }
+  return v === null ? 'null' : typeof v;
 }
 
 function summarize(args) {
