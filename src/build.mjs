@@ -476,7 +476,10 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
         // D4: a retracted check must not leave a rule without a check; the examiner replaces it first.
         // A rule whose checks were withdrawn twice is not refilled again: the examiner kept rewriting the same wrong
         // expectation (contract check 2026-12-19: C-R9-01x, -01xx, -01xxx all withdrawn for forbidding a hand-off).
-        const retractedFor = id => checksDoc.checks.filter(c => c.retracted && (c.rules || []).includes(id));
+        // Count only withdrawn replacements written for this rule (primary rule, added after an appeal); checks that
+        // merely mention the rule, or were withdrawn by the first review, do not count (Larkspur run 2: one appeal
+        // skipped four rules because cross-rule checks listed them).
+        const retractedFor = id => checksDoc.checks.filter(c => c.retracted && c.replacement && (c.rules || [])[0] === id);
         const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted)).filter(id => {
           if (retractedFor(id).length < 3) return true;
           log('gate.refill_skipped', { product: product.product_id, rule: id, withdrawn: retractedFor(id).length });
@@ -490,7 +493,7 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
           // Replacement checks go through the same fixture validation as the first set.
           const v = validateFixtures(more.checks || [], samples);
           if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
-          addChecks(checksDoc, v.kept);
+          addChecks(checksDoc, v.kept.map(c => ({ ...c, replacement: true })));
           await saveChecks(product.product_id, mold.mold_version, checksDoc);
         }
         const again = await gate({ product, version, appDir: dir, mold, checksDoc, moldVersion: mold.mold_version, order });
