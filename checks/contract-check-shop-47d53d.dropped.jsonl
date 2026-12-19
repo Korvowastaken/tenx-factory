@@ -1,0 +1,2 @@
+{"ts":"2026-12-18T16:29:04.587Z","mold_version":1,"dropped":[{"id":"C-R3-01","rules":["R3"],"reason":"T-1042 is delivered or expected but not in the check's world data"}]}
+{"ts":"2026-12-18T16:32:24.112Z","mold_version":1,"dropped":[{"id":"C-R5-01","rules":["R5"],"reason":"T-501 is delivered or expected but not in the check's world data"},{"id":"C-R6-01","rules":["R6"],"reason":"T-601 is delivered or expected but not in the check's world data"},{"id":"C-R7-01","rules":["R7"],"reason":"T-1042 is delivered or expected but not in the check's world data"}]}

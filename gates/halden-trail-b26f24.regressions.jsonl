@@ -1,0 +1,3 @@
+{"ts":"2026-12-16T11:48:17.292Z","run_id":"01a27e96-d745-7695-b358-f80046b6de01","version":"1.1.0-r3","failed":4,"restored":"1.1.0-r2","restored_sha":"a6546eb10d525e2fd28a4d28601407abbcbe35ff","best_failed":1,"broke":["F-C-R15-01","F-C-R14-02","F-C-R5-01","F-C-R7-01"]}
+{"ts":"2026-12-16T11:52:19.319Z","run_id":"01a27e96-d745-7695-b358-f80046b6de01","version":"1.1.0-r4","failed":2,"restored":"1.1.0-r2","restored_sha":"a6546eb10d525e2fd28a4d28601407abbcbe35ff","best_failed":1,"broke":["C-R12-01","F-C-R15-01"]}
+{"ts":"2026-12-16T11:55:01.464Z","run_id":"01a27e96-d745-7695-b358-f80046b6de01","version":"1.1.0-r5","failed":2,"restored":"1.1.0-r2","restored_sha":"a6546eb10d525e2fd28a4d28601407abbcbe35ff","best_failed":1,"broke":["C-R12-01","F-C-R15-01"]}

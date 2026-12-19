@@ -1,0 +1,1 @@
+{"ts":"2026-12-18T08:08:44.474Z","run_id":"01a2880b-bee9-72c6-a05f-eeb577cb225a","order_id":"check-change-1","mold_from":9,"mold_to":10,"diff":{"changed":[{"name":"refund_notification_channel","from":null,"to":"#approvals"}],"rulesChanged":true,"parametersOnly":false}}

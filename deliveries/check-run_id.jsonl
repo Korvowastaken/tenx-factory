@@ -1,0 +1,1 @@
+{"request_id":"check-request_id","product_id":"check-client-name-c68cad","kind":"check-kind","virtual_now":"2026-01-05T08:00:00+00:00","status":"rejected","served_by_version":null,"received_at":"2026-12-15T12:28:52.167Z","answered_at":"2026-12-15T12:29:36.243Z","latency_ms":44070,"summary":"no live version of this product"}

@@ -1,0 +1,1 @@
+{"ts":"2026-12-18T18:38:58.163Z","run_id":"01a28a45-5d78-7528-b816-52f7e3ba42ce","verdicts":[{"id":"C-D1-01","keep":false,"reason":"Check expects specific reason text in payments_refund not required by mold; mold only specifies customer reply content."}]}
