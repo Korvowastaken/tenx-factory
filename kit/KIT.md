@@ -29,6 +29,7 @@ export async function handle(delivery, ctx) {
 | `ctx.dates` | `daysBetween(from, to)` (day of `from` = day 0), `inRange(d, start, end)`, `isoDate(d)`, `addDays(d, n)`. |
 | `ctx.state.get(k)` / `ctx.state.set(k, v)` | Small persistent key-value store, shared by all versions of the app. |
 | `ctx.lock(key, fn)` | Run fn with no other delivery holding the same key, e.g. per ticket. |
+| `ctx.items.of(record)` | The item lines of an order (or any record), wherever they sit and whatever they are called (`lines`, `items`, `meals`, `products`, a list or an id-keyed object). `ctx.items.name(line)`, `ctx.items.price(line)` (world units, or null), `ctx.items.qty(line)` (default 1) read a line whatever its field names. Use these for any record whose shape the practice copy did not show. |
 | `ctx.log(event, fields)` | Audit log. |
 
 ## Rules for the logic
@@ -41,6 +42,8 @@ export async function handle(delivery, ctx) {
 - Make every side effect idempotent through `key`, including replies, notes and status changes.
 - World records may name a field differently from the tool description or test data (`delivered_on` for "delivery date", `refunded` for "already refunded"). Records from `ctx.world.call` and `ctx.effect` answer a missing field from the one field with the same meaning, so read the name the description suggests. Never treat a missing date or amount as a reason to hand off before checking the record's other fields.
 - Records may come wrapped in their noun (`{order: {...}}`) or bare, and collections may be lists or objects keyed by id (`lines: {L1: {line_id: 'L1', ...}}`). Through `ctx.world.call` both read the same: `res.order.lines` and `res.lines` both work, and an id-keyed collection is an array (`.filter`, `.map`, `.length`, `for...of`) that still answers `lines.L1` and keeps its ids in `Object.keys`. Never parse world records any other way.
+- A record shape marked UNSEEN in world.md is a guess. Never require one exact field name for it: read item lines through `ctx.items`, match the customer's item against `ctx.items.name(line)` case-insensitively and by partial words, and only if nothing matches use `ctx.read` to name the item. Log the first real record of each kind with `ctx.log('record.shape', { tool, keys })` (keys only, no customer data). Ask the customer which item only when the order really has several plausible items and the message names none.
+- If a read of the client's systems fails (it throws after retries), do not answer `handled`: return `deferred` and leave the case for a person. The kit does this for you when no action succeeded.
 - Effect keys (`opts.key`) name the case: ticket, order, line, approval id. Never put a time, the virtual clock or a request id in a key: a re-sent ticket gets a new request id and must repeat nothing.
 
 ## Optional helpers (kit/flow.mjs)

@@ -85,7 +85,13 @@ async function handle(args) {
       const res = await Promise.race([call, timer]);
       if (res.timeout) {
         // The app keeps working; answer within the deadline as deferred. The lease is released when the call ends.
-        call.finally(release).catch(() => {});
+        // When it finishes, keep its real answer so a repeat delivery gets that, not "still processing".
+        call.then(r => {
+          if (r.ok && r.body?.status) {
+            deliveries.finish(key, { request_id, status: r.body.status, served_by_version: target.version, summary: r.body.summary || '', latency_ms: Date.now() - t0 });
+            log('traffic.background_done', { request_id, status: r.body.status, version: target.version });
+          }
+        }).finally(release).catch(() => {});
         return finish({ status: 'deferred', served_by_version: target.version, summary: 'accepted; still processing (will finish in the background)' });
       }
       release();

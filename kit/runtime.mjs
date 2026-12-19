@@ -8,7 +8,7 @@ import { openJournal, idemKey } from './journal.mjs';
 import * as money from './money.mjs';
 import * as dates from './dates.mjs';
 import { createReader } from './reader.mjs';
-import { tolerant, nounOf } from './fields.mjs';
+import { tolerant, nounOf, itemsOf, itemName, itemPrice, itemQty } from './fields.mjs';
 
 export class GuardError extends Error {}
 /** Thrown by ctx.effect when an action with an `attempts` budget has used it up (counted across deliveries). */
@@ -165,8 +165,12 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
     return {
       productId, version, policy, delivery,
       now: new Date(delivery.virtual_now || Date.now()), virtualNow: delivery.virtual_now,
-      call: async (tool, args) => tolerant(await world.call(tool, args), nounOf(tool)),   // reads only; use effect() for anything that changes the world
+      call: async (tool, args) => {   // reads only; use effect() for anything that changes the world
+        try { return tolerant(await world.call(tool, args), nounOf(tool)); }
+        catch (e) { if (e?.transient !== false) trail.readFailures = (trail.readFailures || 0) + 1; throw e; }
+      },
       effect, approvals, state, money: ctxMoney, dates,
+      items: { of: itemsOf, name: itemName, price: itemPrice, qty: itemQty },
       read: (opts) => read({ ...opts, requestId: rid }),
       lock: withLock,
       log: (ev, f = {}) => note(ev, f),
@@ -182,6 +186,13 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
     try {
       out = await logic.handle(delivery, ctx);
       if (!out || !['handled', 'deferred', 'rejected'].includes(out.status)) out = { status: 'handled', summary: String(out?.summary ?? '') };
+      // A read of the client's systems failed for a passing reason and the logic carried on anyway: the case was not
+      // really handled. Leave it for a person instead (Larkspur run 1, 2026-12-19: twelve tickets "not readable"
+      // during a 502 window were answered as handled).
+      if (out.status === 'handled' && ctx.trail.readFailures && !ctx.trail.some(e => e.ev === 'effect.done')) {
+        ctx.log('handle.read_failed', { readFailures: ctx.trail.readFailures, summary: String(out.summary).slice(0, 200) });
+        out = { status: 'deferred', summary: `left for a person: the client's systems could not be read (${String(out.summary).slice(0, 160)})` };
+      }
     } catch (e) {
       ctx.log('handle.error', { error: String(e?.stack || e).slice(0, 800) });
       out = { status: 'deferred', summary: e instanceof GuardError ? `stopped by guard: ${e.message}` : `error, left for a person: ${String(e?.message || e).slice(0, 200)}` };

@@ -59,12 +59,24 @@ export async function discover({ order, product, fw, kind = 'new_product', prior
 
   // Ask one question and record it. Used for the people's own suggested questions, the topics they offer when they
   // redirect, and the model's planned questions.
+  // A question lost to a platform outage (502s and timeouts) is asked again after a pause, not recorded as answered
+  // (Larkspur run 1, 2026-12-19: 39 asks failed in a 6-minute 502 window and the change was built from 5 answers).
+  const retryWaitMs = Number(process.env.TENX_ASK_RETRY_WAIT_MS ?? 60000);
   const askOne = async (persona_id, question, why, round) => {
     let answer;
-    try {
-      const r = await fw.ask(persona_id, question);
-      answer = r.answer ?? r.reply ?? r.text ?? JSON.stringify(r);
-    } catch (e) { answer = `(no answer: ${String(e.message || e).slice(0, 200)})`; }
+    for (let pass = 0; ; pass++) {
+      try {
+        const r = await fw.ask(persona_id, question);
+        answer = r.answer ?? r.reply ?? r.text ?? JSON.stringify(r);
+        break;
+      } catch (e) {
+        const msg = String(e.message || e);
+        const transient = e?.transient !== false && /502|503|504|bad gateway|timed? ?out|ECONN|fetch failed|socket|try again|unavailable/i.test(msg);
+        if (transient && pass < 2) { log('discovery.ask_retry', { persona: persona_id, pass: pass + 1, error: msg.slice(0, 120) }); await new Promise(r => setTimeout(r, retryWaitMs)); continue; }
+        answer = `(no answer: ${msg.slice(0, 200)})`;
+        break;
+      }
+    }
     const item = { ts: new Date().toISOString(), type: 'qa', n: qa.length + 1, round, persona_id, question, why, answer };
     qa.push(item);
     appendJsonl(convRel, item);
