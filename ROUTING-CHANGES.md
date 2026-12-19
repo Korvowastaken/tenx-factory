@@ -1,0 +1,18 @@
+# Routing changes
+
+Each edit to `routing.yaml`, with its reason and the measured effect. The automatic escalations (medium → high effort after a gate block) are in `routing-changes.jsonl`; the "Routing changes" table in RESULTS.md shows each one's gate result before and after.
+
+Figures below come from `ledger/*.jsonl` and `gates/*.appeals.jsonl`. Where the records hold no "before" figure, this file says so instead of giving one.
+
+| # | Commit | Date (UTC) | Stage | From → To | Reason | Measured effect |
+|---|---|---|---|---|---|---|
+| 1 | `b1f4eca` | 2026-12-15 | implement, analyse, change-code | Codex CLI `gpt-6.2-sol` → Claude Code `claude-sonnet-5-5` on a separate builder account | Codex was also the planner, and the owner caps weekly Codex usage (builders stop at 62%, `assertCodexCaps`). Moving the builders to another subscription keeps the planner and examiner running. It also puts the examiner on a different model family from the builder. | After: 75 implement sessions on Sonnet 5.5, 0 errors, median 72 s (`ledger/`). Before: none in the records, because the Codex builds ran on the local simulator before the ledger was committed. |
+| 2 | `b1f4eca` | 2026-12-15 | examine | OpenRouter `anthropic/claude-sonnet-5.5` → `deepseek/deepseek-v4.1-flash` | Once the builder was Claude, a Claude examiner was no longer a second opinion. DeepSeek was chosen as a different, cheap family. | Reverted the same day (row 3). |
+| 3 | `b66b0c3` | 2026-12-15 | examine, discover | DeepSeek V4.1 Flash / Sonnet on the builder account → Codex CLI `gpt-6.2-sol` (medium) | DeepSeek wrote self-contradicting and over-strict checks that blocked good builds in practice runs 1–5, which ran on the local test home and are not in `ledger/`. Discovery moved to Sol so Claude is used only for building. | After: across all appeals, 84 of 174 appealed checks were withdrawn as wrong and 90 were kept (`gates/*.appeals.jsonl`). The examiner still writes wrong checks, so the appeal step is still needed. 41 of 476 Codex examine calls failed, mostly on usage limits on 12-19 (`ledger/`). |
+| 4 | `70aa9e9` | 2026-12-16 | reader | `google/gemini-2.5-flash-lite` → `anthropic/claude-haiku-5.5` | During Halden run 3, Gemini Flash Lite was rate-limited and timed out (owner's report, 2026-12-16). Those failures surfaced as wrong replies in the run and were not written to the ledger. | Ledger: Gemini 14,740 calls, 0 failures, p50 518 ms, p95 739 ms. Haiku 6,963 calls, 4 unparsed, p50 890 ms, p95 3,438 ms. The ledger does not show the failures that caused the change, and Haiku is slower. **Open:** the reader does not log upstream 429s as failures. |
+| 5 | `ff6a4be` | 2026-12-18 | all (opt-in `TENX_FREE_MODELS=1`) | free profile: GLM 5.3 / Nemotron Ultra on OpenRouter's free tier | Owner request: a way to run with no subscription and no paid fallback. It is not the default. | One factory check on 12-18: GLM implement took a median of 1,104 s against Sonnet's 72 s, with 2 sessions (`ledger/`). Not used for any graded run. |
+
+## Automatic escalation (`routing.yaml` `escalate`)
+The `implement` stage starts at medium effort and moves to high after one gate block. This follows Week 1's rule: start cheap and step up only on evidence. Each escalation is appended to `routing-changes.jsonl` with the gate result that triggered it, and RESULTS.md pairs it with the next gate result.
+
+Some rows read "0 check(s) failed, 0/0". In those runs (contract check `01a27df6`, 2026-12-16) the examiner had returned no checks, so all nine rules were uncovered and the gate blocked on coverage (`gates/contract-check-shop-25b47a.jsonl`, `uncovered_rules`). Escalating the builder could not help there; the examiner was the stage that needed to change.

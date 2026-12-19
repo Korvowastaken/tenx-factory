@@ -6,6 +6,7 @@ TRP2 Week 2 (10 Academy). A delivery harness that takes a client's request from 
 - How it works: [DESIGN.md](DESIGN.md)
 - What it did: [RESULTS.md](RESULTS.md), [RELEASES.md](RELEASES.md)
 - What it claims and where it falls short: [CLAIMS.md](CLAIMS.md)
+- Routing changes, with reasons and effects: [ROUTING-CHANGES.md](ROUTING-CHANGES.md)
 - Judgement calls made with a second reviewer: [DECISIONS.md](DECISIONS.md)
 - The plan against the rubric: [PLAN.md](PLAN.md)
 
@@ -50,13 +51,13 @@ node sim/driver.mjs --frontdoor http://127.0.0.1:8790/mcp --secret s --speed 20
 ```
 
 ## Registered coding harnesses and models
-From [`routing.yaml`](routing.yaml), which `describe` reports:
+From [`routing.yaml`](routing.yaml), which `describe` reports. Each change to it, with its reason and measured effect, is listed in [ROUTING-CHANGES.md](ROUTING-CHANGES.md).
 
 | Harness | Used for | Model |
 |---|---|---|
-| Codex CLI (`codex exec`, one read-only call at a time) | discover (questions, mold), examine (holdout checks, appeals) | `gpt-6.2-sol` (medium) |
+| Codex CLI (`codex exec`, one read-only call at a time) | discover (questions, mold), examine (holdout checks, appeals, live review) | `gpt-6.2-sol` (medium); if Codex refuses, `claude-sonnet-5-5` on the builder account, then `openai/gpt-6.2-sol` on OpenRouter |
 | Claude Code CLI (`claude -p`, in bubblewrap, at most 15 turns a session) | analyse (only when the probe is thin), implement, change-code | `claude-sonnet-5-5` on the builder account (medium, high after a gate failure); `anthropic/claude-haiku-5.5` on OpenRouter if that account's window runs out |
-| One model call (`src/llm.mjs`) | reader (runtime) | `google/gemini-2.5-flash-lite` (OpenRouter), or the order's gateway |
+| One model call (`src/llm.mjs`) | reader (runtime) | `anthropic/claude-haiku-5.5` (OpenRouter), or the order's gateway |
 | Plain code | probe the systems, read the policy pages, evaluate (gate), change-params, deploy | none |
 
 In the sandbox image the same stages use the Sim Hours gateway (`sandbox_overrides` in `routing.yaml`).

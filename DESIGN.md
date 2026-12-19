@@ -34,11 +34,13 @@ New product: repo → discover → mold → analyse → examine ‖ implement �
 
 | Stage | Routed to | Why |
 |---|---|---|
-| discover, analyse | Codex CLI, `gpt-6.2-sol`, low effort | Judgement over text. The subscription makes calls free per use. Low effort keeps usage down. |
-| implement, change-code | Codex CLI, `gpt-6.2-sol`, medium effort; high after a gate block | The only stage where code quality decides outcomes. Escalating only on evidence follows Week 1's router (`routing-tenx`). |
-| examine | `anthropic/claude-sonnet-5.5` via OpenRouter | A different model family from the builders, so the checks are a second opinion. |
+| discover | Codex CLI, `gpt-6.2-sol`, medium | The client-facing step, and every later stage is built from it, so it gets a strong model. Runs on the Codex subscription, one read-only call at a time. Claude is kept for building. |
+| analyse, implement, change-code | Claude Code (`claude -p`), `claude-sonnet-5-5`, medium; high after a gate block | Code quality decides outcomes here. It runs on a separate builder account, so the planner's Codex usage is untouched. Escalating only on evidence follows Week 1's router (`routing-tenx`). |
+| examine | Codex CLI, `gpt-6.2-sol`, medium | A different model family from the builder, so the checks are a second opinion. DeepSeek V4.1 Flash wrote self-contradicting checks and was dropped (ROUTING-CHANGES.md row 3). |
 | evaluate, change-params, deploy | Plain code | A verdict, a parameter compile and a switch need no model. |
-| reader (runtime) | `google/gemini-2.5-flash-lite`, or the order's gateway when given | One schema-checked extraction per customer message. |
+| reader (runtime) | `anthropic/claude-haiku-5.5` (OpenRouter), or the order's gateway | One schema-checked extraction per customer message, used only when the plain-code extraction is unsure. Gemini Flash Lite timed out under load (row 4). |
+
+When Codex refuses a call (usage cap or error), `src/llm.mjs` tries Claude Sonnet on the builder account first, then `openai/gpt-6.2-sol` on OpenRouter, because the OpenRouter cap is $3 a day. While Sonnet stands in, the examiner is the builder's family; CLAIMS.md lists this as a gap. When every builder account is resting, a builder session falls back to `anthropic/claude-haiku-5.5` on OpenRouter. Every edit to `routing.yaml` is listed in `ROUTING-CHANGES.md` with its reason and its measured effect.
 
 The ledger (`ledger/<product>.jsonl`) records every stage run: product, stage, harness, model, effort, tokens, billed cost, time, outcome, commit, issue. Escalations are appended to `routing-changes.jsonl`.
 
@@ -59,7 +61,7 @@ Builders run in bubblewrap (`src/builder.mjs`). Inside it:
 
 The builder sees only its workspace, the practice copy of the services (through a proxy that refuses `ask_person` and the release tools) and, after a block, the failed behaviours in rule terms, never the checks.
 
-The gate copies the candidate to `/srv/tenx-gate` and runs the checks as `tenx-examiner`, money checks 3 times each. It releases only if all pass and every mold rule has a check. After the second block, the examiner may retract a check it judges wrong, and must replace it so coverage holds. The public record is `gates/` and `checks/`: ids, rules, verdicts and the checks file's hash. After go-live, `mutationRun` plants bugs (parameter shifts, flipped comparisons, a removed limit) and records which checks caught them (`mutations/`).
+The gate copies the candidate to `/srv/tenx-gate` and runs the checks as `tenx-examiner`, money checks 3 times each. It releases when all pass and every mold rule has a check. The exception is release with gaps (`releasableWithGaps`). When no candidate passes everything, the best one ships if at most 2 checks fail and every failure is a missing action, with no money moved and no money tool called. A missed action costs one case; an empty endpoint costs every case. This path does not block on uncovered rules, which is a known gap (CLAIMS.md). After the second block, the examiner may retract a check it judges wrong, and must replace it so coverage holds. The public record is `gates/` and `checks/`: ids, rules, verdicts and the checks file's hash. After go-live, `mutationRun` plants bugs (parameter shifts, flipped comparisons, a removed limit) and records which checks caught them (`mutations/`).
 
 ## Deployment, traffic and change-over (`src/deploy.mjs`, `src/traffic.mjs`)
 Each released commit is exported with `git archive` to `var/apps/<product>/<version>` and runs as its own process on its own port. `/health` must report that version before it counts as healthy.
@@ -69,9 +71,12 @@ Each released commit is exported with `git archive` to `var/apps/<product>/<vers
 - a repeat that arrives while the first is still running waits on it;
 - otherwise the request goes to the live version under a lease.
 
-Answers within 75% of the deadline. Work that runs longer is answered `deferred` and finishes in the background. Every answer and its `served_by_version` go to `deliveries/<run>.jsonl`.
+The answer is due by a soft deadline of `max(5 s, min(0.75 × deadline, deadline − 15 s))`. Work that runs past it is answered `deferred`, finishes in the background, and its real result replaces the stored one. If a read from the world failed and no effect was made, the answer is `deferred` too, never a guess (`kit/runtime.mjs` `deliver`). Every answer and its `served_by_version` go to `deliveries/<run>.jsonl`.
 
 A change order runs a short discovery and writes mold vN+1. If only parameters changed, the change is compiled into `policy.json` with no model. Otherwise the builder patches the logic while the examiner updates the checks. Then the same gate. The new version starts beside the live one, passes `/health`, and the live pointer flips in one row update. Requests already leased to the old version finish there. The old version stops only when its leases reach zero, and both versions share one effect journal. `report_change_live` follows. If the gate blocks, the old version keeps serving.
+
+## Live review after go-live (`src/livereview.mjs`, `runLiveFix` in `src/build.mjs`)
+Before go-live the harness has only the practice world's records. Once a new product is live, the kit logs the field shape of the first real record each read returns (names and types only), along with each delivery's reads and outcome. Once there are 8 cases, or 3 cases after 15 minutes, the examiner reviews them against the mold. Cases lost to a platform outage are left out. A fix goes ahead only when at least 2 cases, or 25%, were handled wrong. The fix goes through the same gate as any build: a `x.y.1` version, then blue-green promote, recorded as a `live-fix` release. The real record shapes are also written into `docs/world.md`, so later change orders build against them. The order stays live throughout. `TENX_LIVE_FIX=0` turns this off.
 
 ## Guiderails
 - **Test mode only.** No production credentials anywhere.

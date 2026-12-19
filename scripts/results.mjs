@@ -42,11 +42,11 @@ for (const s of stages) {
 }
 L.push('', `Totals: ${ledger.length} stage runs, ${sum(ledger, tok)} tokens, billed ${usd(billed(ledger).usd)}, ${mins(sum(ledger, e => e.duration_ms))} minutes of stage time.`, '');
 
-L.push('## Per order (new product and each accepted change)', '', 'Source: `orders/orders.jsonl`, `ledger/`, `releases/releases.jsonl`. Time to live = from the order arriving to the release going live.', '');
+L.push('## Per order (new product and each accepted change)', '', 'Source: `orders/orders.jsonl`, `ledger/`, `releases/releases.jsonl`. Rows are matched on run and order together, because Sim Hours reuses order ids across runs. Reader calls are runtime, not build work, so they are counted under Per delivery. Time to live = from the order arriving to the release going live.', '');
 L.push('| Order | Kind | Run | Stage runs | Tokens | Billed cost | Released version | Time to live (min) |', '|---|---|---|---|---|---|---|---|');
 for (const o of ordersL) {
-  const xs = ledger.filter(e => e.order_id === o.order_id);
-  const rel = releases.find(r => r.order_id === o.order_id);
+  const xs = ledger.filter(e => e.run_id === o.run_id && e.order_id === o.order_id);
+  const rel = releases.find(r => r.run_id === o.run_id && r.order_id === o.order_id);
   const ttl = rel ? (new Date(rel.live_at || rel.ts) - new Date(o.ts)) : null;
   L.push(`| ${o.order_id} | ${o.kind} | ${o.run_id} | ${xs.length} | ${sum(xs, tok)} | ${usd(billed(xs).usd)} | ${rel ? rel.version : 'not released'} | ${ttl != null ? mins(ttl) : '-'} |`);
 }
