@@ -792,6 +792,9 @@ export async function runLiveFix(order) {
   const iFix = await openIssue({ slug: product.slug, dir, title: `Live fix of ${live}: ${wrong.length} wrong decisions in the first ${cases.length} live cases`,
     body: `Run ${order.run_id}.\n\n${wrong.map(w => `- ${w.request_id}: ${w.problem}`).join('\n')}` }).catch(() => ({ number: 0 }));
   const restore = async () => { await git(dir, 'checkout', `v${live}`, '--', '.').catch(e => log('livefix.restore_error', { error: String(e) })); };
+  // gateLoop and deploy report their stages on the order; the order stays live throughout, so put it back afterwards
+  // (Larkspur run 3, 2026-12-19: order_status said "testing" during the live fix).
+  const backToLive = () => { const v = products.get(productId)?.live_version || live; orders.updateRun(order, { state: 'live', stage: 'live', note: `version ${v} live` }); };
   try {
     await implement({ order, product, dir, issue: iFix.number, mold, changeNote: note });
     const [maj, min] = live.split('-')[0].split('.');
@@ -811,5 +814,5 @@ export async function runLiveFix(order) {
   } catch (e) {
     log('livefix.error', { order: order.order_id, error: String(e?.stack || e).slice(0, 800) });
     await restore();
-  }
+  } finally { backToLive(); }
 }

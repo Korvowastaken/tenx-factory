@@ -38,6 +38,9 @@ export function liveCases(deliveries, events, { productId, max = 12 } = {}) {
   for (const d of deliveries) {
     if (productId && d.product_id !== productId) continue;
     if (!d.status || d.status === 'in_flight') continue;
+    // A case lost to a platform outage (503, busy, timeout) says nothing about the app's decisions.
+    if (/still processing|could not be read|service_unavailable|server is busy|timed out|502|503|504/i.test(String(d.summary || ''))
+      || (byRid.get(bare(d.request_id)) || []).some(e => e.ev === 'handle.error' && /service_unavailable|server is busy|timed out|Bad Gateway|MCP error 0/i.test(String(e.error || '')))) continue;
     const rid = bare(d.request_id);
     const evs = byRid.get(rid) || [];
     let payload = {}; try { payload = JSON.parse(d.payload_json || '{}'); } catch {}
