@@ -533,7 +533,10 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
     }
     // Never build on a regression: if this candidate fails more checks than the best one, restore the best one's code.
     const failedIds = g.feedback.map(f => f.check);
-    if (!best || g.record.failed <= best.failed) best = { sha, version, failed: g.record.failed, feedback: g.feedback, failedIds };
+    // Counts are only comparable on the same check set: fresh checks and appeals change it, and a best version measured
+    // on the old set made every later candidate look like a regression (contract check 2026-12-19: five fixes in a row
+    // were thrown away and the change failed at 33/35 while 1.2.0 itself failed 3 of the 35).
+    if (!best || best.total !== g.record.total || g.record.failed <= best.failed) best = { sha, version, failed: g.record.failed, total: g.record.total, feedback: g.feedback, failedIds };
     let feedback = g.feedback, regressionNote = null;
     if (best.sha !== sha && g.record.failed > best.failed) {
       await git(dir, 'checkout', best.sha, '--', '.');
