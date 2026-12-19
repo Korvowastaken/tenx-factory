@@ -11,7 +11,8 @@ export function claudeTokens() {
 
 /** The accounts not resting now, in order; `first` (an account name) moves that account to the front. */
 export function usableAccounts(now = Date.now(), first = null) {
-  const list = claudeTokens().filter(a => !(resting.get(a.name) > now));
+  const only = (process.env.TENX_BUILDER_ACCOUNTS || '').split(',').map(x => x.trim()).filter(Boolean);
+  const list = claudeTokens().filter(a => !(resting.get(a.name) > now) && (!only.length || only.includes(a.name)));
   const i = first ? list.findIndex(a => a.name === first) : -1;
   return i > 0 ? [list[i], ...list.slice(0, i), ...list.slice(i + 1)] : list;
 }
