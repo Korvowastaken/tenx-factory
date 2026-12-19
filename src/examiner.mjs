@@ -158,7 +158,7 @@ export function packRules(mold, ruleIds, { max = Math.max(1, Number(process.env.
   return groups;
 }
 
-export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway, avoid = null, cross = null }) {
+export async function examine({ order, product, mold, toolSchemas, samples, prior = null, missingRules = null, gateway, avoid = null, cross = null, withdrawn = null }) {
   const routing = loadRouting();
   const route = { ...routing.stages.examine, ...(config.sandbox ? routing.sandbox_overrides.examine : {}) };
   // Local simulator runs set TENX_EXAMINER_MODEL to a cheaper model to stay inside the owner's $3/day OpenRouter cap.
@@ -198,6 +198,7 @@ export async function examine({ order, product, mold, toolSchemas, samples, prio
           g.cross
             ? `Write 5-7 checks for these cross-cutting behaviours: ${CROSS_CUTTING}. List in "rules" every mold rule each check depends on.`
             : `Write ONE check for each of these rules, and only these: ${g.rules.join(', ')}. Add a second check for a rule only when it has a number or date boundary (the last value inside and the first outside). Fewer, exactly right checks are better than many: every expected value must follow from the mold. Never require a tool call and also forbid that tool; never fix how many internal notes are written; a delivery waiting for an approval may answer handled or deferred.`,
+          withdrawn?.length ? `Earlier checks for these rules were WITHDRAWN as wrong under the mold. Do not write any check with the same expectation; follow the reason given: ${JSON.stringify(withdrawn).slice(0, 3000)}` : '',
           avoid?.length ? `These scenarios were already shown to the builder; write DIFFERENT scenarios (other items, amounts, dates and wording): ${JSON.stringify(avoid).slice(0, 4000)}` : '',
           priorFor?.length ? `Existing checks from the previous mold version for these rules (keep those still valid under the new mold, fix those whose expectations changed; set "changed_from" on edited ones):\n${JSON.stringify(priorFor).slice(0, 20000)}` : '',
           'Answer with ONE JSON object and nothing else: {"mutating_tools": [...names of tools that change something...], "checks": [...]}. Be concise.',

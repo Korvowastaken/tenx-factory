@@ -474,11 +474,19 @@ async function gateLoop({ order, product, dir, mold, checksDoc, issue, versionBa
       const n = await appeal({ order, product, mold, dir, checksDoc, failing }).catch(e => { log('appeal.error', { error: String(e) }); return 0; });
       if (n) {
         // D4: a retracted check must not leave a rule without a check; the examiner replaces it first.
-        const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted));
+        // A rule whose checks were withdrawn twice is not refilled again: the examiner kept rewriting the same wrong
+        // expectation (contract check 2026-12-19: C-R9-01x, -01xx, -01xxx all withdrawn for forbidding a hand-off).
+        const retractedFor = id => checksDoc.checks.filter(c => c.retracted && (c.rules || []).includes(id));
+        const missing = uncovered(mold, checksDoc.checks.filter(c => !c.retracted)).filter(id => {
+          if (retractedFor(id).length < 3) return true;
+          log('gate.refill_skipped', { product: product.product_id, rule: id, withdrawn: retractedFor(id).length });
+          return false;
+        });
         if (missing.length) {
           const toolSchemas = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'world-tools.json'), 'utf8'));
           let samples = null; try { samples = JSON.parse(fs.readFileSync(path.join(dir, 'docs', 'samples.json'), 'utf8')); } catch {}
-          const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order) }).catch(() => ({ checks: [] }));
+          const withdrawn = checksDoc.checks.filter(c => c.retracted && (c.rules || []).some(id => missing.includes(id))).map(c => ({ rules: c.rules, title: c.title, reason: c.retract_reason }));
+          const more = await examine({ order, product, mold, toolSchemas, samples, missingRules: missing, gateway: gatewayOf(order), withdrawn }).catch(() => ({ checks: [] }));
           // Replacement checks go through the same fixture validation as the first set.
           const v = validateFixtures(more.checks || [], samples);
           if (v.dropped.length) appendJsonl(`checks/${safeName(product.product_id)}.dropped.jsonl`, { ts: new Date().toISOString(), mold_version: mold.mold_version, dropped: v.dropped });
