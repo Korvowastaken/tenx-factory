@@ -25,9 +25,12 @@ export function looseMatch(want, got) {
   return false;
 }
 
+/** The chat channels a mold names, written "#accounts". */
+export const channelsIn = text => [...new Set([...String(text || '').matchAll(/(?<![\w&/])#([a-z][a-z0-9_-]+)/g)].map(m => m[1]))];
+
 const emptied = v => Array.isArray(v) ? [] : (v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, emptied(x)])) : v);
 
-export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = null, toolSchemas = null } = {}) {
+export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = null, toolSchemas = null, channels = null } = {}) {
   const calls = [];       // every call as made
   const effective = [];   // calls that changed something (first use of an idempotency key)
   const seenKeys = new Map();
@@ -60,6 +63,11 @@ export function createFakeWorld(fixtures = {}, { mutatingTools = [], samples = n
     if (fx?.error) {
       failCounts.set(failKey(fx), (failCounts.get(failKey(fx)) || 0) + 1);
       throw new FakeWorldError(tool, fx.error, /\b5\d\d\b|unavailable|timeout/i.test(fx.error));
+    }
+    // Like the live world: a chat channel nobody at the client named is refused. Larkspur runs 2 and 3 posted to "kitchen" and
+    // "customer-care", which the builder made up; every check passed here and every live post failed with channel_unknown.
+    if (channels?.length && !fx && typeof args?.channel === 'string' && !channels.includes(args.channel.replace(/^#/, ''))) {
+      throw new FakeWorldError(tool, 'channel_unknown', false);
     }
     if (isMutating(tool, args)) {
       const key = args.idempotency_key ? `${tool}|${args.idempotency_key}` : null;

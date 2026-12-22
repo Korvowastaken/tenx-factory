@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createFakeWorld, looseMatch } from './fakeworld.mjs';
+import { createFakeWorld, looseMatch, channelsIn } from './fakeworld.mjs';
 
 const [appDir, checksFile, ...rest] = process.argv.slice(2);
 const opt = k => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : null; };
@@ -30,13 +30,15 @@ function subst(v, vars) {
 
 // The world's own tool schemas, so the fake refuses arguments the live tools refuse (Halden run 2, 2026-12-16: every
 // live helpdesk_get_ticket failed on an idempotency_key the fake world had accepted).
+let channels = [];
+try { channels = channelsIn(fs.readdirSync(path.join(appDir, 'mold')).filter(f => f.endsWith('.yaml')).map(f => fs.readFileSync(path.join(appDir, 'mold', f), 'utf8')).join('\n')); } catch {}
 let toolSchemas = null;
 try { toolSchemas = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(appDir, 'docs', 'world-tools.json'), 'utf8')).map(t => [t.name, t.input || t.inputSchema])); } catch {}
 
 async function runOnce(check, trial) {
   const fails0 = readerFails();
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), `chk-${check.id}-`));
-  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [], samples: checksDoc.samples || null, toolSchemas });
+  const world = createFakeWorld(check.world || {}, { mutatingTools: checksDoc.mutating_tools || [], samples: checksDoc.samples || null, toolSchemas, channels });
   const logic = await import(pathToFileURL(path.join(appDir, 'app', 'logic.mjs')).href + `?t=${check.id}-${trial}`);
   const rt = createRuntime({ productId: 'check', version: 'candidate', policy, logic, world, stateDir, killFile: null });
   const vars = {};

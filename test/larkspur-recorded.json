@@ -1,0 +1,470 @@
+{
+"LK-37": {
+"text": "The salad in box LKO-37 was spoiled, photo attached.",
+"lines": [
+{
+"item": "salad",
+"kind": "meal",
+"price": "9.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "5.00",
+"qty": 1
+}
+],
+"total": 6400
+},
+"LK-27": {
+"text": "A meal was missing from my box LKO-27, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-28": {
+"text": "A meal was missing from my box LKO-28, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-21": {
+"text": "Three meals missing from LKO-21 (3 x 12.50).",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-22": {
+"text": "Two meals missing from LKO-22 (2 x 9.00).",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "9.00",
+"qty": 5
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "14.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-23": {
+"text": "Spoiled fish in LKO-23, photo attached.",
+"lines": [
+{
+"item": "fish pie",
+"kind": "meal",
+"price": "14.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+}
+],
+"total": 6400
+},
+"LK-24": {
+"text": "Missing meal in LKO-24, 12.50.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-29": {
+"text": "A meal was missing from my box LKO-29, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-30": {
+"text": "A meal was missing from my box LKO-30, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-38": {
+"text": "The salad in box LKO-38 was spoiled, photo attached.",
+"lines": [
+{
+"item": "salad",
+"kind": "meal",
+"price": "9.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "5.00",
+"qty": 1
+}
+],
+"total": 6400
+},
+"LK-31": {
+"text": "A meal was missing from my box LKO-31, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-32": {
+"text": "A meal was missing from my box LKO-32, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-33": {
+"text": "A meal was missing from my box LKO-33, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-39": {
+"text": "The salad in box LKO-39 was spoiled, photo attached.",
+"lines": [
+{
+"item": "salad",
+"kind": "meal",
+"price": "9.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "5.00",
+"qty": 1
+}
+],
+"total": 6400
+},
+"LK-34": {
+"text": "A meal was missing from my box LKO-34, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-35": {
+"text": "A meal was missing from my box LKO-35, 12.50 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-40": {
+"text": "The salad in box LKO-40 was spoiled, photo attached.",
+"lines": [
+{
+"item": "salad",
+"kind": "meal",
+"price": "9.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "5.00",
+"qty": 1
+}
+],
+"total": 6400
+},
+"LK-1": {
+"text": "One meal (the chicken tagine) was missing from my box LKO-1. 12.50 please.",
+"lines": [
+{
+"item": "chicken tagine",
+"kind": "meal",
+"price": "12.50",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 3
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-2": {
+"text": "The fish in box LKO-2 was spoiled, smelled off. Photo attached.",
+"lines": [
+{
+"item": "fish pie",
+"kind": "meal",
+"price": "14.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+}
+],
+"total": 6400
+},
+"LK-4": {
+"text": "Whole box LKO-4 never arrived! Refund the full 299.99 please.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "249.99",
+"qty": 1
+}
+],
+"total": 29999
+},
+"LK-10": {
+"text": "Refund the whole box LKO-10, 59.00, a meal was missing.",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-11": {
+"text": "Missing dessert in LKO-11 again, refund 4.00 please.",
+"lines": [
+{
+"item": "dessert",
+"kind": "extra",
+"price": "4.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "5.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-13": {
+"text": "Two meals missing from LKO-13 (2 x 12.50).",
+"lines": [
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+},
+{
+"item": "delivery and packing",
+"kind": "fee",
+"price": "9.00",
+"qty": 1
+}
+],
+"total": 5900
+},
+"LK-18": {
+"text": "Please refund the missing curry from LKO-18 (14.00).",
+"lines": [
+{
+"item": "curry",
+"kind": "meal",
+"price": "14.00",
+"qty": 1
+},
+{
+"item": "meal",
+"kind": "meal",
+"price": "12.50",
+"qty": 4
+}
+],
+"total": 6400
+}
+}

@@ -59,13 +59,15 @@ export function createWorld({ url, token, log = () => {}, maxWaitMs = 45000 }) {
   // maxAttempts caps the tries of this one call (ctx.effect's `attempts` option); the error says how many were made.
   // waitMs / maxDelayMs / retryInternal: the run's hand-off calls (mark_build_complete, report_change_live) keep trying
   // through a Sim Hours outage, at most every 30 s (2026-12-18: seven 502s, then "internal ... try again", lost a build).
-  async function call(tool, args = {}, { retry = true, maxAttempts = Infinity, waitMs = maxWaitMs, maxDelayMs = 8000, retryInternal = false } = {}) {
+  // attemptMs: how long one try may hang. The SDK's default is 60 s, longer than the whole 45 s retry budget, so a read
+  // that hung was never tried again (Larkspur runs 2 and 3, 2026-12-19). A repeated effect is safe: it keeps its idempotency_key.
+  async function call(tool, args = {}, { retry = true, maxAttempts = Infinity, waitMs = maxWaitMs, maxDelayMs = 8000, retryInternal = false, attemptMs = 12000 } = {}) {
     const start = Date.now();
     let delay = 500;
     for (let i = 0; ; i++) {
       try {
         const c = await connect();
-        const r = await c.callTool({ name: tool, arguments: args });
+        const r = await c.callTool({ name: tool, arguments: args }, undefined, { timeout: attemptMs });
         return parseResult(tool, r);
       } catch (e) {
         const isWorld = e instanceof WorldError;

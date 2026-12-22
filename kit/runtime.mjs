@@ -8,7 +8,7 @@ import { openJournal, idemKey } from './journal.mjs';
 import * as money from './money.mjs';
 import * as dates from './dates.mjs';
 import { createReader } from './reader.mjs';
-import { tolerant, nounOf, itemsOf, itemName, itemPrice, itemQty } from './fields.mjs';
+import { tolerant, nounOf, itemsOf, itemName, itemPrice, itemQty, claimedQty } from './fields.mjs';
 
 export class GuardError extends Error {}
 /** Thrown by ctx.effect when an action with an `attempts` budget has used it up (counted across deliveries). */
@@ -178,7 +178,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
         catch (e) { if (e?.transient !== false) trail.readFailures = (trail.readFailures || 0) + 1; throw e; }
       },
       effect, approvals, state, money: ctxMoney, dates,
-      items: { of: itemsOf, name: itemName, price: itemPrice, qty: itemQty },
+      items: { of: itemsOf, name: itemName, price: l => itemPrice(l, unit), qty: itemQty, claimed: claimedQty },
       read: (opts) => read({ ...opts, requestId: rid }),
       lock: withLock,
       log: (ev, f = {}) => note(ev, f),
@@ -191,6 +191,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
     if (cached) return JSON.parse(cached.v);
     const ctx = makeCtx(delivery);
     let out;
+    let resumable = false;
     try {
       out = await logic.handle(delivery, ctx);
       if (!out || !['handled', 'deferred', 'rejected'].includes(out.status)) out = { status: 'handled', summary: String(out?.summary ?? '') };
@@ -198,16 +199,22 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
       // really handled. Leave it for a person instead (Larkspur run 1, 2026-12-19: twelve tickets "not readable"
       // during a 502 window were answered as handled).
       if (out.status === 'handled' && ctx.trail.readFailures && !ctx.trail.some(e => e.ev === 'effect.done')) {
+        resumable = true;
         ctx.log('handle.read_failed', { readFailures: ctx.trail.readFailures, summary: String(out.summary).slice(0, 200) });
         out = { status: 'deferred', summary: `left for a person: the client's systems could not be read (${String(out.summary).slice(0, 160)})` };
       }
     } catch (e) {
+      // A passing outage (not a guard, not a bug): the case is tried again later instead of being closed on this answer.
+      resumable = !(e instanceof GuardError) && !(e instanceof AttemptsExhausted) && e?.transient === true;
       ctx.log('handle.error', { error: String(e?.stack || e).slice(0, 800) });
       out = { status: 'deferred', summary: e instanceof GuardError ? `stopped by guard: ${e.message}` : `error, left for a person: ${String(e?.message || e).slice(0, 200)}` };
       if (typeof logic.onError === 'function') {
         try { out = (await logic.onError(delivery, ctx, e)) || out; } catch (e2) { ctx.log('onError.failed', { error: String(e2) }); }
       }
     }
+    // A resumable case is not stored as answered: the harness delivers it again, and effects already made are
+    // replayed from the journal, so nothing happens twice.
+    if (resumable && out.status === 'deferred') return { ...out, resumable: true };
     q.kvSet.run(`req:${delivery.request_id}`, JSON.stringify(out));
     return out;
   }

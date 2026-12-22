@@ -6,7 +6,7 @@ import { log } from './log.mjs';
 const cache = new Map(); // order_id → world handle
 
 // The two calls that tell Sim Hours a version is live: retried for up to 10 minutes through an outage.
-const HANDOFF = { waitMs: 600000, maxDelayMs: 30000, retryInternal: true };
+const HANDOFF = { waitMs: 600000, maxDelayMs: 30000, retryInternal: true, attemptMs: 60000 };
 export const HARNESS_ONLY = new Set(['ask_person', 'mark_build_complete', 'report_change_live']);
 
 export function factoryWorld(order) {
@@ -17,7 +17,7 @@ export function factoryWorld(order) {
     world, appToken: w.app_token, mcpUrl: w.mcp_url,
     view: () => world.call('view', {}),
     tools: () => world.listTools(),
-    ask: (persona_id, question) => world.call('ask_person', { persona_id, question: question.slice(0, 500) }, { retry: true }),
+    ask: (persona_id, question) => world.call('ask_person', { persona_id, question: question.slice(0, 500) }, { retry: true, attemptMs: 60000 }),
     markBuildComplete: (order_id, release) => world.call('mark_build_complete', { order_id, release }, HANDOFF),
     reportChangeLive: (order_id, version, commit_sha) => world.call('report_change_live', { order_id, version, commit_sha }, HANDOFF),
     call: (tool, args) => world.call(tool, args),

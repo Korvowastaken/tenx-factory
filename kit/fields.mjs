@@ -115,19 +115,43 @@ export function itemName(line) {
   const k = Object.keys(line).find(k => NAME_KEYS.test(k) && typeof line[k] === 'string');
   return k ? line[k] : '';
 }
-/** The unit price of an item line in world units, or null; prefers fields naming a unit price over line totals. */
-export function itemPrice(line) {
+/**
+ * The unit price of an item line in world units, or null; prefers fields naming a unit price over line totals.
+ * unit 'cents': a price written with decimals ("12.50") is in whole currency even though the world's other amounts are
+ * minor units, so it is scaled. Larkspur run 3 (2026-12-19) read "12.50" as 12.5 cents and refunded 0.52 for a 12.50 meal.
+ */
+export function itemPrice(line, unit = null) {
+  const v = rawPrice(line);
+  if (v == null || unit !== 'cents') return v == null ? null : v.value;
+  return v.decimal ? Math.round(v.value * 100) : v.value;
+}
+function rawPrice(line) {
   if (!isRecord(line)) return null;
   // Prices may come as numbers, numeric strings ("12.50") or small objects ({amount: 1250, currency}).
   const num = v => typeof v === 'number' ? v : typeof v === 'string' && /^\s*\$?\d+(\.\d+)?\s*$/.test(v) ? Number(v.replace(/[$\s]/g, ''))
     : isRecord(v) ? (typeof v.amount === 'number' ? v.amount : typeof v.value === 'number' ? v.value : typeof v.cents === 'number' ? v.cents : null) : null;
   const keys = Object.keys(line).filter(k => PRICE_KEYS.test(k) && num(line[k]) != null);
   const pick = keys.find(k => /unit|price/i.test(k) && !/total/i.test(k)) ?? keys.find(k => !/total/i.test(k)) ?? null;
-  return pick == null ? null : num(line[pick]);
+  if (pick == null) return null;
+  const raw = isRecord(line[pick]) ? (line[pick].amount ?? line[pick].value ?? line[pick].cents) : line[pick];
+  return { value: num(line[pick]), decimal: typeof raw === 'string' ? raw.includes('.') : !Number.isInteger(raw) };
 }
 /** The quantity of an item line, default 1. */
 export function itemQty(line) {
   if (!isRecord(line)) return 1;
   const k = Object.keys(line).find(k => QTY_KEYS.test(k) && typeof line[k] === 'number');
   return k ? line[k] : 1;
+}
+
+const COUNT_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+/**
+ * How many units of a line the customer reports: "Two meals missing", "(3 x 12.50)", "both". One when the text gives no
+ * count, never more than the line holds. A line's quantity is what was ordered, not what went wrong: Larkspur run 3
+ * refunded all four meals of a line when one was missing.
+ */
+export function claimedQty(text, line) {
+  const max = itemQty(line), t = String(text || '').toLowerCase();
+  const m = t.match(/\b(\d{1,2})\s*[x\u00d7]\s*[\u20ac$\u00a3]?\d/) || t.match(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:of\s+(?:the|my)\s+)?(?:\w+\s+)?(?:meals?|items?|boxes|portions?|units?|pieces?|packs?)\b/);
+  const n = m ? (COUNT_WORDS[m[1]] ?? Number(m[1])) : /\bboth\b/.test(t) ? 2 : 1;
+  return Math.max(1, Math.min(n, max));
 }
